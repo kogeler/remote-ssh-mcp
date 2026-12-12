@@ -8,6 +8,29 @@ utility. A source installation additionally needs CPython 3.13 or 3.14 with
 GNU coreutils and findutils, `setsid`, and `/bin/kill`. The optional
 `sudo_exec` tool additionally requires sudo and `/bin/bash`.
 
+### Published package
+
+The PyPI package [`remote-ssh-mcp`](https://pypi.org/project/remote-ssh-mcp/)
+needs [uv](https://docs.astral.sh/uv/) and CPython 3.13 or 3.14. `uvx`
+installs it into a cached environment and runs its console script:
+
+```bash
+uvx remote-ssh-mcp --help
+uvx remote-ssh-mcp@1.0.0 --version
+```
+
+uvx resolves the package's bounded runtime requirements, including the
+published `ssh-wrapper`, when it installs; the exact versions in `uv.lock`
+govern only the source checkout and the standalone executable. The installed
+console script keeps its private runtime state in
+`${XDG_STATE_HOME:-$HOME/.local/state}/remote-ssh-mcp`. It uses
+`XDG_STATE_HOME` only when it is an absolute path, otherwise `HOME`, then the
+account's home directory. It creates missing directories with mode `0700`,
+refuses a final directory that is a symbolic link or owned by another user,
+and tightens an existing one to `0700`. It never uses the current directory or
+the package's `site-packages` location, and it fails instead of falling back
+to another root.
+
 ### Standalone Linux executable
 
 Each GitHub Release contains `remote-ssh-mcp-linux-amd64` and
@@ -73,6 +96,14 @@ ensure its command resolves to this project's launcher, and enable the server:
 
 - [Codex](examples/codex-config.toml)
 
+To use the published package instead, replace the command with `uvx` and add
+the package as its argument:
+
+```toml
+command = "uvx"
+args = ["remote-ssh-mcp"]
+```
+
 Keep the server name `remote_machine` if you want the supplied tool approval
 policy to match unchanged. Its 180-second startup deadline applies only to MCP
 process initialization, which performs no SSH authentication. The separate
@@ -87,8 +118,10 @@ claude mcp add --transport stdio --scope local remote_machine -- \
 claude mcp get remote_machine
 ```
 
+With the published package, end the command with `-- uvx remote-ssh-mcp`.
 For a shared registration, adapt the [server example](examples/claude-code-mcp.json)
-as `.mcp.json` or use the same command with `--scope project`. Merge the
+as `.mcp.json`, with `"command": "uvx"` and `"args": ["remote-ssh-mcp"]` for
+the published package, or use the same command with `--scope project`. Merge the
 [permissions example](examples/claude-code-settings.json) into the appropriate
 Claude settings file. Its names assume the server remains `remote_machine`.
 

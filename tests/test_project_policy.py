@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import re
+import sys
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -30,18 +32,52 @@ def _workflow_document(name: str) -> dict[str, object]:
     return document
 
 
-def _workflow_steps(document: dict[str, object]) -> tuple[dict[str, object], ...]:
+def _workflow_jobs(document: dict[str, object]) -> dict[str, dict[str, Any]]:
     jobs = document.get("jobs")
     assert isinstance(jobs, dict)
-    steps: list[dict[str, object]] = []
-    for job in jobs.values():
-        assert isinstance(job, dict)
-        raw_steps = job.get("steps", [])
-        assert isinstance(raw_steps, list)
-        for step in raw_steps:
-            assert isinstance(step, dict)
-            steps.append(step)
+    assert all(isinstance(job, dict) for job in jobs.values())
+    return jobs
+
+
+def _job_steps(job: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    steps = job.get("steps", [])
+    assert isinstance(steps, list)
+    assert all(isinstance(step, dict) for step in steps)
     return tuple(steps)
+
+
+def _workflow_steps(document: dict[str, object]) -> tuple[dict[str, Any], ...]:
+    return tuple(
+        step for job in _workflow_jobs(document).values() for step in _job_steps(job)
+    )
+
+
+def _make_runs(job: dict[str, Any]) -> list[str]:
+    return [str(step["run"]) for step in _job_steps(job) if "run" in step]
+
+
+def _actions(job: dict[str, Any]) -> list[str]:
+    return [
+        str(step["uses"]).split("@", maxsplit=1)[0]
+        for step in _job_steps(job)
+        if "uses" in step
+    ]
+
+
+def _all_workflows() -> dict[str, dict[str, object]]:
+    return {
+        path.name: _workflow_document(path.name)
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml"))
+    }
+
+
+def _make_recipe(path: Path, target: str) -> str:
+    text = path.read_text(encoding="utf-8")
+    match = re.search(
+        rf"^{re.escape(target)}:[^\n]*\n((?:\t[^\n]*\n)+)", text, re.MULTILINE
+    )
+    assert match, target
+    return match.group(1)
 
 
 def test_uv_owns_one_universal_lock_and_bounded_project_requirements() -> None:
@@ -100,7 +136,9 @@ def test_python_313_and_314_are_both_enforced_by_metadata_and_ci() -> None:
         and isinstance(step.get("with"), dict)
     ]
     assert setup_versions and set(setup_versions) == {"3.14"}
-    assert re.search(r"^ci:\s+check audit$", makefile, re.MULTILINE)
+    assert re.search(
+        r"^ci:\s+check audit mcp-registry-validate$", makefile, re.MULTILINE
+    )
     assert "compatibility-python" in makefile
     assert "python313" in makefile
     assert "python:3.13-slim@sha256:" in compatibility
@@ -137,12 +175,19 @@ def test_make_installs_every_environment_from_the_locked_graph() -> None:
     assert 'importlib.metadata.version("remote-ssh-mcp") == expected' in makefile
     assert "cp -- '$(LOCK)' '$(RUNTIME_VENV)/.uv.lock'" in makefile
     assert re.search(r"^package:\s+dev-venv$", makefile, re.MULTILINE)
-    assert "-m build --no-isolation --wheel --sdist" in makefile
-    assert 'entry_point="$$install_root/bin/remote-ssh-mcp"' in makefile
-    assert "from remote_ssh_mcp.config import runtime_repository_root" in makefile
-    assert '"$$entry_point" --connect-timeout 0' in makefile
-    assert "connect timeout must be between" in makefile
-    assert re.search(r"^ci:\s+check audit$", makefile, re.MULTILINE)
+    package = _make_recipe(ROOT / "Makefile", "package")
+    assert re.search(r"-m build \\\n\t+--no-isolation --wheel --sdist ", package)
+    assert "SOURCE_DATE_EPOCH='$(NORMALIZATION_EPOCH)'" in package
+    assert "tools/normalize_dist.py" in package
+    assert "tools/smoke_package.py" in package
+    smoke = (ROOT / "tools/smoke_package.py").read_text(encoding="utf-8")
+    # The fresh venv is the locked graph, offline, plus only the built wheel.
+    for token in ('"--locked"', '"--no-build"', '"--offline"', '"--no-deps"'):
+        assert token in smoke
+    assert '"initialize"' in smoke and '"tools/list"' in smoke
+    assert re.search(
+        r"^ci:\s+check audit mcp-registry-validate$", makefile, re.MULTILINE
+    )
     assert re.search(r"^standalone:\s+standalone-venv$", makefile, re.MULTILINE)
     assert re.search(r"^smoke-standalone:\s+standalone$", makefile, re.MULTILINE)
     assert "tools/verify_standalone.py" in makefile
@@ -183,11 +228,79 @@ def test_active_workflows_are_complete_pinned_and_root_native() -> None:
     assert external_actions
 
 
+# One make target, optionally with plain variable overrides; nothing a
+# workflow could interpolate into a shell.
+MAKE_STEP = re.compile(r"make(?: [a-z][a-z0-9-]*)+(?: [A-Z][A-Z0-9_]*=[a-z0-9]+)*")
+
+
+def test_workflows_are_triggers_and_every_decision_is_a_make_target() -> None:
+    for name, document in _all_workflows().items():
+        for job_id, job in _workflow_jobs(document).items():
+            assert "container" not in job, (name, job_id)
+            assert "defaults" not in job, (name, job_id)
+            for step in _job_steps(job):
+                assert ("uses" in step) != ("run" in step), (name, job_id, step)
+                assert "shell" not in step, (name, job_id)
+                if "uses" in step:
+                    action = str(step["uses"])
+                    assert not action.startswith("actions/github-script@"), name
+                    continue
+                command = str(step["run"])
+                assert MAKE_STEP.fullmatch(command), (name, job_id, command)
+                assert "with" not in step, (name, job_id)
+                for value in step.get("env", {}).values():
+                    assert str(value) in {
+                        "${{ github.token }}",
+                        "${{ toJSON(needs) }}",
+                    }, (name, job_id, value)
+            # The job token reaches only the step that needs it.
+            assert "GITHUB_TOKEN" not in job.get("env", {}), (name, job_id)
+        text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+        assert "secrets." not in text, name
+
+    adapters = (ROOT / "make/github.mk").read_text(encoding="utf-8")
+    assert "include make/github.mk" in (ROOT / "Makefile").read_text(encoding="utf-8")
+    for target, command in {
+        "github-version-check": "$(GITHUB_WORKFLOWS) version-gate",
+        "github-ci-result": "$(GITHUB_WORKFLOWS) ci-result",
+        "github-release-state": "$(GITHUB_WORKFLOWS) release-state",
+        "github-release-publish": "$(GITHUB_WORKFLOWS) release-publish",
+        "github-pypi-distributions": "$(GITHUB_WORKFLOWS) pypi-distributions",
+        "github-pr-body": "$(GITHUB_SCRIPTS)/pr_body.py sync --changelog CHANGELOG.md",
+        "github-mcp-registry-publish": "$(MCP_REGISTRY) publish",
+    }.items():
+        recipe = re.sub(r"\\\n\t+", "", _make_recipe(ROOT / "make/github.mk", target))
+        assert command in recipe, target
+    assert "GITHUB_WORKFLOWS := $(GITHUB_SCRIPTS)/github_workflows.py" in adapters
+    assert re.search(
+        r"^github-release-publish: checksums release-notes$", adapters, re.MULTILINE
+    )
+    assert re.search(
+        r"^github-mcp-registry-publish: mcp-server-json$", adapters, re.MULTILINE
+    )
+    assert "--login github-oidc" in _make_recipe(
+        ROOT / "make/github.mk", "github-mcp-registry-publish"
+    )
+
+    scripts = ROOT / ".github/scripts"
+    api = (scripts / "github_api.py").read_text(encoding="utf-8")
+    assert 'EXPECTED_REPOSITORY = "kogeler/remote-ssh-mcp-server"' in api
+    for name in ("github_api.py", "github_workflows.py", "mcp_registry.py"):
+        source = (scripts / name).read_text(encoding="utf-8")
+        imported = {
+            module.split(".", maxsplit=1)[0]
+            for module in re.findall(
+                r"^(?:from|import) ([A-Za-z_][A-Za-z0-9_.]*)", source, re.MULTILINE
+            )
+        }
+        # Standard library only: a workflow job installs nothing first.
+        assert imported <= set(sys.stdlib_module_names) | {"__future__"}, name
+
+
 def test_ci_distinguishes_published_maintenance_from_unpublished_stasis() -> None:
     workflow = _workflow_document("ci.yml")
     triggers = workflow.get("on")
-    jobs = workflow.get("jobs")
-    assert isinstance(triggers, dict) and isinstance(jobs, dict)
+    assert isinstance(triggers, dict)
     workflow_call = triggers.get("workflow_call")
     assert isinstance(workflow_call, dict)
     inputs = workflow_call.get("inputs")
@@ -195,58 +308,36 @@ def test_ci_distinguishes_published_maintenance_from_unpublished_stasis() -> Non
     base_ref = inputs.get("base_ref")
     assert isinstance(base_ref, dict) and base_ref.get("default") == ""
 
-    version = jobs.get("version")
-    assert isinstance(version, dict)
+    version = _workflow_jobs(workflow)["version"]
     assert "permissions" not in version
-    steps = version.get("steps")
-    assert isinstance(steps, list)
-    baseline = next(
-        step
-        for step in steps
-        if isinstance(step, dict) and step.get("id") == "baseline"
-    )
-    baseline_options = baseline.get("with")
-    assert isinstance(baseline_options, dict)
-    baseline_script = baseline_options.get("script")
-    assert isinstance(baseline_script, str)
-    assert "github.rest.repos.getReleaseByTag" in baseline_script
-    assert (
-        "publishedCurrent = currentRelease.data.tag_name === current" in baseline_script
-    )
-    assert 'core.setOutput("published_current_version"' in baseline_script
-    assert 'core.setOutput("unpublished_base_version"' in baseline_script
-
-    comparison = next(
-        step.get("run")
-        for step in steps
-        if isinstance(step, dict) and isinstance(step.get("run"), str)
-    )
-    assert 'if [[ "$current_version" != "$BASE_VERSION" ]]' in comparison
-    assert 'elif [[ "$PUBLISHED_CURRENT_VERSION" != "true" ]]' in comparison
-    assert "--unpublished-base-version $UNPUBLISHED_BASE_VERSION" in comparison
+    base = version.get("env", {}).get("BASE_REF")
+    assert isinstance(base, str)
+    for source in (
+        "inputs.base_ref",
+        "github.event.pull_request.base.sha",
+        "github.event.before",
+    ):
+        assert source in base
+    (gate,) = [step for step in _job_steps(version) if "run" in step]
+    assert gate["run"] == "make github-version-check"
+    assert gate.get("env") == {"GITHUB_TOKEN": "${{ github.token }}"}
 
 
 def test_ci_reports_one_required_result_and_a_base_relative_audit() -> None:
     workflow = _workflow_document("ci.yml")
-    jobs = workflow.get("jobs")
-    assert isinstance(jobs, dict)
+    jobs = _workflow_jobs(workflow)
 
-    result = jobs.get("result")
-    assert isinstance(result, dict)
+    result = jobs["result"]
     assert result.get("if") == "always()"
     needs = result.get("needs")
     assert isinstance(needs, list)
     assert set(needs) == set(jobs) - {"result"}
-    failure = next(
-        step for step in result.get("steps", []) if isinstance(step, dict)
-    ).get("if")
-    assert isinstance(failure, str)
-    assert "contains(needs.*.result, 'failure')" in failure
-    assert "contains(needs.*.result, 'cancelled')" in failure
-    assert "contains(needs.*.result, 'skipped')" in failure
+    (decision,) = [step for step in _job_steps(result) if "run" in step]
+    assert "if" not in decision
+    assert decision["run"] == "make github-ci-result"
+    assert decision.get("env") == {"CI_NEEDS": "${{ toJSON(needs) }}"}
 
-    audit = jobs.get("audit")
-    assert isinstance(audit, dict)
+    audit = jobs["audit"]
     base = audit.get("env", {}).get("AUDIT_BASE_REF")
     assert isinstance(base, str)
     # Pull requests and pushes compare with their base; a release is strict.
@@ -255,22 +346,17 @@ def test_ci_reports_one_required_result_and_a_base_relative_audit() -> None:
     assert "github.event.before" in base
     checkout = next(
         step
-        for step in audit.get("steps", [])
-        if isinstance(step, dict)
-        and str(step.get("uses", "")).startswith("actions/checkout@")
+        for step in _job_steps(audit)
+        if str(step.get("uses", "")).startswith("actions/checkout@")
     )
     assert checkout.get("with", {}).get("fetch-depth") == "0"
-    assert any(
-        'AUDIT_BASE_REF="$AUDIT_BASE_REF"' in str(step.get("run", ""))
-        for step in audit.get("steps", [])
-        if isinstance(step, dict)
+    assert _make_runs(audit) == ["make audit SYSTEM_PYTHON=python"]
+    assert re.search(
+        r"^AUDIT_BASE_REF \?=$",
+        (ROOT / "Makefile").read_text(encoding="utf-8"),
+        re.MULTILINE,
     )
-    quality_runs = [
-        str(step.get("run", ""))
-        for step in jobs["quality"].get("steps", [])
-        if isinstance(step, dict)
-    ]
-    assert "make check" in quality_runs
+    assert "make check" in _make_runs(jobs["quality"])
 
     for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
         for step in _workflow_steps(_workflow_document(path.name)):
@@ -279,27 +365,53 @@ def test_ci_reports_one_required_result_and_a_base_relative_audit() -> None:
                 assert options.get("cache") != "pip", path.name
 
 
+def test_ci_builds_the_published_distributions_and_validates_the_registry() -> None:
+    jobs = _workflow_jobs(_workflow_document("ci.yml"))
+    package = jobs["package"]
+    # Every pull request builds, smokes, and validates server.json.
+    assert "if" not in package
+    assert _make_runs(package) == [
+        "make package mcp-registry-validate SYSTEM_PYTHON=python"
+    ]
+    uploads = [
+        step
+        for step in _job_steps(package)
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    assert [step["with"]["name"] for step in uploads] == ["python-distributions"]
+    assert uploads[0]["with"]["path"] == "dist/python/"
+    assert uploads[0]["if"] == "inputs.upload_release_artifacts"
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "PYTHON_DIST := dist/python" in makefile
+
+    registry = (ROOT / ".github/scripts/mcp_registry.py").read_text(encoding="utf-8")
+    assert re.search(r'^PUBLISHER_VERSION = "\d+\.\d+\.\d+"$', registry, re.MULTILINE)
+    for architecture in ("amd64", "arm64"):
+        assert re.search(rf'"{architecture}": "[0-9a-f]{{64}}"', registry)
+    assert (
+        'SCHEMA = "https://static.modelcontextprotocol.io/schemas/2025-12-11/'
+        'server.schema.json"' in registry
+    )
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert (
+        "<!-- mcp-name: io.github.kogeler/remote-ssh-mcp-server -->"
+        in readme.splitlines()
+    )
+
+
 def test_pr_body_is_a_same_repository_metadata_write_boundary() -> None:
-    workflow_directory = ROOT / ".github/workflows"
-    documents = {
-        path.name: _workflow_document(path.name)
-        for path in sorted(workflow_directory.glob("*.yml"))
-    }
+    documents = _all_workflows()
     for name, document in documents.items():
         triggers = document.get("on")
         assert isinstance(triggers, dict), name
         assert "pull_request_target" not in triggers, name
 
-    write_boundaries: list[tuple[str, dict[str, object]]] = []
-    for name, document in documents.items():
-        jobs = document.get("jobs")
-        assert isinstance(jobs, dict)
-        for job in jobs.values():
-            assert isinstance(job, dict)
-            permissions = job.get("permissions", {})
-            assert isinstance(permissions, dict)
-            if permissions.get("pull-requests") == "write":
-                write_boundaries.append((name, job))
+    write_boundaries = [
+        (name, job)
+        for name, document in documents.items()
+        for job in _workflow_jobs(document).values()
+        if job.get("permissions", {}).get("pull-requests") == "write"
+    ]
     assert len(write_boundaries) == 1
     name, job = write_boundaries[0]
     assert name == "pr-body.yml"
@@ -311,7 +423,7 @@ def test_pr_body_is_a_same_repository_metadata_write_boundary() -> None:
     assert triggers["pull_request"]["branches"] == ["main"]
     assert triggers["pull_request"]["paths"] == ["CHANGELOG.md"]
     assert workflow["permissions"] == {"contents": "read"}
-    assert list(workflow["jobs"].values()) == [job]
+    assert list(_workflow_jobs(workflow).values()) == [job]
     assert job["if"] == (
         "github.event.pull_request.head.repo.full_name == github.repository"
     )
@@ -319,7 +431,7 @@ def test_pr_body_is_a_same_repository_metadata_write_boundary() -> None:
 
     checkouts = [
         step.get("with")
-        for step in _workflow_steps(workflow)
+        for step in _job_steps(job)
         if str(step.get("uses", "")).startswith("actions/checkout@")
     ]
     assert checkouts == [
@@ -328,15 +440,18 @@ def test_pr_body_is_a_same_repository_metadata_write_boundary() -> None:
             "persist-credentials": "false",
         }
     ]
+    assert _actions(job) == ["actions/checkout"]
+    (write,) = [step for step in _job_steps(job) if "run" in step]
+    assert write["run"] == "make github-pr-body"
+    assert write["env"] == {"GITHUB_TOKEN": "${{ github.token }}"}
 
-    text = (workflow_directory / name).read_text(encoding="utf-8")
-    assert "python .github/scripts/pr_body.py" in text
-    assert "--changelog CHANGELOG.md" in text
-    assert text.count("github.rest.pulls.get") == 2
-    assert text.count("github.rest.pulls.update") == 1
-    assert "currentBody !== previous" in text
+    text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
     for forbidden in ("contents: write", "pip install", "secrets.", "git fetch"):
         assert forbidden not in text
+    # The script re-reads the body and refuses to overwrite a concurrent edit.
+    script = (ROOT / ".github/scripts/pr_body.py").read_text(encoding="utf-8")
+    assert "refusing concurrent overwrite" in script
+    assert "head" in script and "full_name" in script
 
 
 def test_pages_builds_prs_but_deploys_only_trusted_main() -> None:
@@ -437,46 +552,36 @@ def test_ci_checkouts_never_replace_the_published_dependency() -> None:
         assert "path" not in options
 
 
-def test_release_publishes_only_the_two_gated_executables_and_checksums() -> None:
-    """Release reuses CI bytes and verifies a closed standalone inventory."""
+def test_release_publishes_gated_assets_then_pypi_then_the_registry() -> None:
+    """Release reuses CI bytes and confines each write to its smallest job."""
     workflow = _workflow_document("release.yml")
     triggers = workflow.get("on")
     assert isinstance(triggers, dict)
+    assert set(triggers) == {"push"}
     push = triggers.get("push")
     assert isinstance(push, dict)
     assert push.get("branches") == ["main"]
     assert "paths" not in push
-    jobs = workflow.get("jobs")
-    assert isinstance(jobs, dict)
+    assert workflow.get("concurrency", {}).get("cancel-in-progress") == "false"
+    jobs = _workflow_jobs(workflow)
 
-    release_state = jobs.get("release-state")
-    assert isinstance(release_state, dict)
-    state_steps = release_state.get("steps")
-    assert isinstance(state_steps, list)
-    state_check = next(
-        step
-        for step in state_steps
-        if isinstance(step, dict) and step.get("id") == "check"
+    state = jobs["release-state"]
+    assert "permissions" not in state
+    assert set(state["outputs"]) == {
+        "version",
+        "release_required",
+        "pypi_required",
+        "registry_required",
+    }
+    (inspect,) = [step for step in _job_steps(state) if "run" in step]
+    assert inspect["run"] == "make github-release-state"
+    assert all(
+        output == f"${{{{ steps.{inspect['id']}.outputs.{name} }}}}"
+        for name, output in state["outputs"].items()
     )
-    state_options = state_check.get("with")
-    assert isinstance(state_options, dict)
-    state_script = state_options.get("script")
-    assert isinstance(state_script, str)
-    assert "const readFile = async (path, ref = context.sha)" in state_script
-    assert "const published = Boolean(existing && !existing.draft)" in state_script
-    assert (
-        "const releaseCommit = published ? tag.data.object.sha : context.sha"
-        in state_script
-    )
-    assert 'await readFile(".version", releaseCommit)' in state_script
-    assert 'await readFile("CHANGELOG.md", releaseCommit)' in state_script
-    assert "existing.target_commitish !== releaseCommit" in state_script
-    assert 'core.setOutput("release_required", "false")' in state_script
 
     reusable_ci = [
-        job
-        for job in jobs.values()
-        if isinstance(job, dict) and job.get("uses") == "./.github/workflows/ci.yml"
+        job for job in jobs.values() if job.get("uses") == "./.github/workflows/ci.yml"
     ]
     assert len(reusable_ci) == 1
     assert reusable_ci[0].get("needs") == "release-state"
@@ -488,31 +593,103 @@ def test_release_publishes_only_the_two_gated_executables_and_checksums() -> Non
     assert inputs.get("base_ref") == "${{ github.event.before }}"
     assert inputs.get("upload_release_artifacts") == "true"
 
-    publishing_jobs = [
-        job
-        for job in jobs.values()
-        if isinstance(job, dict)
-        and isinstance(job.get("permissions"), dict)
-        and job["permissions"].get("contents") == "write"
-    ]
-    assert len(publishing_jobs) == 1
-    assert publishing_jobs[0].get("needs") == ["release-state", "ci"]
-    assert publishing_jobs[0].get("if") == (
+    def writers(scope: str) -> dict[str, dict[str, Any]]:
+        return {
+            job_id: job
+            for job_id, job in jobs.items()
+            if job.get("permissions", {}).get(scope) == "write"
+            and job.get("uses") is None
+        }
+
+    publishing = writers("contents")
+    assert list(publishing) == ["publish"]
+    publish = publishing["publish"]
+    assert publish["permissions"] == {"contents": "write"}
+    assert publish.get("needs") == ["release-state", "ci"]
+    assert publish.get("if") == (
         "needs.release-state.outputs.release_required == 'true'"
     )
-    downloads = [
-        step
-        for step in publishing_jobs[0].get("steps", [])
-        if isinstance(step, dict)
-        and isinstance(step.get("uses"), str)
-        and str(step["uses"]).startswith("actions/download-artifact@")
-    ]
     artifact_names = {
         step["with"]["name"]
-        for step in downloads
-        if isinstance(step.get("with"), dict) and "name" in step["with"]
+        for step in _job_steps(publish)
+        if str(step.get("uses", "")).startswith("actions/download-artifact@")
     }
-    assert artifact_names == {"standalone-amd64", "standalone-arm64"}
+    assert artifact_names == {
+        "standalone-amd64",
+        "standalone-arm64",
+        "python-distributions",
+    }
+    assert _make_runs(publish) == ["make github-release-publish"]
+
+    # OIDC belongs only to the two registry uploads.
+    identity = writers("id-token")
+    assert set(identity) == {"publish-pypi", "publish-mcp-registry"}
+    pypi = identity["publish-pypi"]
+    assert pypi["permissions"] == {"contents": "read", "id-token": "write"}
+    assert pypi["environment"]["name"] == "pypi"
+    assert pypi["environment"]["url"] == "https://pypi.org/project/remote-ssh-mcp/"
+    assert pypi["needs"] == "pypi-distributions"
+    assert pypi["if"] == "needs.pypi-distributions.outputs.upload == 'true'"
+    # The job holding the PyPI identity runs no repository code.
+    assert _actions(pypi) == [
+        "actions/download-artifact",
+        "pypa/gh-action-pypi-publish",
+    ]
+    assert _make_runs(pypi) == []
+    (upload,) = [
+        step
+        for step in _job_steps(pypi)
+        if str(step["uses"]).startswith("pypa/gh-action-pypi-publish@")
+    ]
+    assert upload["with"]["attestations"] == "true"
+    assert "password" not in upload["with"]
+    assert "repository-url" not in upload["with"]
+
+    stage = jobs["pypi-distributions"]
+    assert "permissions" not in stage
+    assert stage["needs"] == ["release-state", "publish"]
+    assert "needs.release-state.outputs.pypi_required == 'true'" in stage["if"]
+    assert _make_runs(stage) == ["make github-pypi-distributions"]
+    (handoff,) = [
+        step
+        for step in _job_steps(stage)
+        if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    assert handoff["with"]["name"] == "pypi-distributions"
+
+    registry = identity["publish-mcp-registry"]
+    assert registry["permissions"] == {"contents": "read", "id-token": "write"}
+    assert "environment" not in registry
+    assert set(registry["needs"]) == {
+        "release-state",
+        "publish",
+        "pypi-distributions",
+        "publish-pypi",
+    }
+    assert "needs.release-state.outputs.registry_required == 'true'" in (registry["if"])
+    assert _make_runs(registry) == ["make github-mcp-registry-publish"]
+
+    for job_id, job in jobs.items():
+        if job_id not in {"release-state", "publish", "pypi-distributions"}:
+            continue
+        for step in _job_steps(job):
+            if "run" in step:
+                assert step.get("env") == {"GITHUB_TOKEN": "${{ github.token }}"}
+    assert "GITHUB_TOKEN" not in str(pypi) + str(registry)
+
+    other_workflows = {
+        name: document
+        for name, document in _all_workflows().items()
+        if name != "release.yml"
+    }
+    for name, document in other_workflows.items():
+        for job_id, job in _workflow_jobs(document).items():
+            if job.get("permissions", {}).get("id-token") == "write":
+                assert (name, job_id) == ("pages.yml", "deploy")
+            assert "environment" not in job or name == "pages.yml"
+    assert [job_id for job_id, job in jobs.items() if "environment" in job] == [
+        "publish-pypi"
+    ]
 
 
 def test_live_target_uses_one_bounded_low_id_namespace() -> None:

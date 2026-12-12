@@ -18,7 +18,7 @@ from tools.build_standalone import (
     standalone_architecture,
     standalone_name,
 )
-from tools.checksums import ChecksumError, expected_names, verify, write
+from tools.checksums import ChecksumError, expected_names, parse, verify, write
 from tools.standalone_entry import standalone_root
 from tools.verify_standalone import StandaloneError
 from tools.verify_standalone import verify as verify_standalone
@@ -65,17 +65,36 @@ def test_entry_uses_executable_directory_not_cwd_or_bundle_directory(
 
 
 def test_checksum_inventory_is_exact_and_self_verifying(tmp_path: Path) -> None:
-    """Release checksums bind exactly two architecture-specific executables."""
-    for name in expected_names():
+    """Release checksums bind both executables, the wheel, and the sdist."""
+    assert expected_names("1.2.3") == {
+        "remote-ssh-mcp-linux-amd64",
+        "remote-ssh-mcp-linux-arm64",
+        "remote_ssh_mcp-1.2.3-py3-none-any.whl",
+        "remote_ssh_mcp-1.2.3.tar.gz",
+    }
+    for name in expected_names("1.2.3"):
         (tmp_path / name).write_bytes(name.encode())
-    output = write(tmp_path)
-    verify(tmp_path)
+    output = write(tmp_path, "1.2.3")
+    verify(tmp_path, "1.2.3")
     first = output.read_bytes()
-    write(tmp_path)
+    assert (
+        first.decode("ascii").splitlines()[0].endswith("  remote-ssh-mcp-linux-amd64")
+    )
+    write(tmp_path, "1.2.3")
     assert output.read_bytes() == first
+    assert parse(first.decode("ascii")) == {
+        name: hashlib.sha256(name.encode()).hexdigest()
+        for name in expected_names("1.2.3")
+    }
+    with pytest.raises(ChecksumError, match="inventory"):
+        verify(tmp_path, "1.2.4")
     (tmp_path / "unexpected").write_bytes(b"unexpected")
     with pytest.raises(ChecksumError, match="inventory"):
-        write(tmp_path)
+        write(tmp_path, "1.2.3")
+    with pytest.raises(ChecksumError, match="stable"):
+        expected_names("v1.2.3")
+    with pytest.raises(ChecksumError, match="duplicate"):
+        parse(f"{'0' * 64}  a\n{'0' * 64}  a\n")
 
 
 def _fake_standalone(tmp_path: Path, architecture: str = "amd64") -> tuple[Path, Path]:

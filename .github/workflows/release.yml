@@ -1,8 +1,19 @@
 # Copyright (c) 2026 kogeler. SPDX-License-Identifier: MIT.
 name: Release
 
-# Publication is external-state driven, not change-path driven. Every main push
-# performs only the state inspection when the current version is already exact.
+# Publication is external-state driven, not change-path driven. On every main
+# push the release-state job inspects only the current .version: its GitHub
+# release, its PyPI files, and its MCP Registry entry. Each later step runs
+# only while its own part is incomplete, so a step that failed is completed by
+# re-running the workflow or by the next push:
+#   1. the GitHub release (both executables, the wheel, the sdist, and
+#      SHA256SUMS.txt) after the complete CI passed on this commit;
+#   2. PyPI receives that release's own wheel and sdist, verified against its
+#      SHA256SUMS.txt, through trusted publishing without a stored token;
+#   3. the MCP Registry entry, which points to the PyPI package (GitHub OIDC).
+# A complete GitHub release is verified against its immutable tagged source and
+# skips reusable CI and GitHub publication. PyPI never receives a file twice.
+# Every decision is a make github-* target (make/github.mk).
 on:
   push:
     branches:
@@ -19,186 +30,23 @@ jobs:
   release-state:
     name: Release state
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
-      release_required: ${{ steps.check.outputs.release_required }}
+      version: ${{ steps.state.outputs.version }}
+      release_required: ${{ steps.state.outputs.release_required }}
+      pypi_required: ${{ steps.state.outputs.pypi_required }}
+      registry_required: ${{ steps.state.outputs.registry_required }}
     steps:
-      - name: Check exact release state
-        id: check
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          EXPECTED_REPOSITORY: kogeler/remote-ssh-mcp-server
+      - name: Check out release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          script: |
-            const crypto = await import("node:crypto");
-            const repository = `${context.repo.owner}/${context.repo.repo}`;
-            if (repository !== process.env.EXPECTED_REPOSITORY) {
-              throw new Error(`Refusing to inspect unexpected repository ${repository}`);
-            }
-
-            const readFile = async (path, ref = context.sha) => {
-              const response = await github.rest.repos.getContent({
-                ...context.repo,
-                path,
-                ref,
-              });
-              if (
-                Array.isArray(response.data) ||
-                response.data.type !== "file" ||
-                response.data.encoding !== "base64"
-              ) {
-                throw new Error(`${path} is not a base64-encoded repository file`);
-              }
-              return Buffer.from(
-                response.data.content.replace(/\n/g, ""),
-                "base64",
-              ).toString("utf8");
-            };
-
-            const version = (await readFile(".version")).trim();
-            if (!/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version)) {
-              throw new Error(".version is not a stable semantic version");
-            }
-
-            const releaseBody = (changelog) => {
-              const escapedVersion = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-              const heading = new RegExp(
-                `^## ${escapedVersion} - [0-9]{4}-[0-9]{2}-[0-9]{2}$`,
-                "gm",
-              );
-              const matches = [...changelog.matchAll(heading)];
-              if (matches.length !== 1) {
-                throw new Error(`CHANGELOG.md does not have one exact ${version} section`);
-              }
-              const start = matches[0].index + matches[0][0].length;
-              const remaining = changelog.slice(start);
-              const nextHeading = remaining.search(/^## /m);
-              const body = remaining.slice(
-                0,
-                nextHeading < 0 ? undefined : nextHeading,
-              ).trim();
-              if (!body || !/^- /m.test(body)) {
-                throw new Error(`CHANGELOG.md section ${version} has no release entries`);
-              }
-              return `${body}\n\nFull changelog: ` +
-                `https://github.com/${repository}/blob/${version}/CHANGELOG.md\n`;
-            };
-            const expectedAssets = new Set([
-              "remote-ssh-mcp-linux-amd64",
-              "remote-ssh-mcp-linux-arm64",
-              "SHA256SUMS.txt",
-            ]);
-
-            const releases = await github.paginate(github.rest.repos.listReleases, {
-              ...context.repo,
-              per_page: 100,
-            });
-            const matchesForTag = releases.filter((item) => item.tag_name === version);
-            if (matchesForTag.length > 1) {
-              throw new Error(`Multiple releases use ${version}`);
-            }
-            const existing = matchesForTag[0] || null;
-            let tag = null;
-            try {
-              tag = await github.rest.git.getRef({
-                ...context.repo,
-                ref: `tags/${version}`,
-              });
-            } catch (error) {
-              if (error.status !== 404) throw error;
-            }
-            if (
-              tag && (
-                tag.data.ref !== `refs/tags/${version}` ||
-                tag.data.object.type !== "commit"
-              )
-            ) {
-              throw new Error(`Published release ${version} has a conflicting tag or target`);
-            }
-            if (!existing && tag) {
-              throw new Error(`Tag ${version} exists without a recoverable release`);
-            }
-            const published = Boolean(existing && !existing.draft);
-            if (published && !tag) {
-              throw new Error(`Published release ${version} has no matching Git tag`);
-            }
-            if (!published && tag && tag.data.object.sha !== context.sha) {
-              throw new Error(`Unpublished release ${version} has a conflicting tag target`);
-            }
-            const releaseCommit = published ? tag.data.object.sha : context.sha;
-            const releaseVersion = (await readFile(".version", releaseCommit)).trim();
-            if (releaseVersion !== version) {
-              throw new Error(
-                `Release source ${releaseCommit} contains .version ${releaseVersion}`,
-              );
-            }
-            const expectedBody = releaseBody(
-              await readFile("CHANGELOG.md", releaseCommit),
-            );
-            if (!existing) {
-              core.notice(`No release exists for ${version}; running release gates`);
-              core.setOutput("release_required", "true");
-              return;
-            }
-            if (
-              existing.tag_name !== version || existing.name !== version ||
-              existing.body !== expectedBody ||
-              existing.target_commitish !== releaseCommit || existing.prerelease
-            ) {
-              throw new Error(`Existing release ${version} metadata is not exact`);
-            }
-            if (existing.draft) {
-              core.notice(`Recovering exact draft release ${version}`);
-              core.setOutput("release_required", "true");
-              return;
-            }
-
-            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
-              ...context.repo,
-              release_id: existing.id,
-              per_page: 100,
-            });
-            if (assets.length !== expectedAssets.size) {
-              throw new Error(`Published release ${version} has an incomplete asset inventory`);
-            }
-            const downloaded = new Map();
-            for (const asset of assets) {
-              if (
-                !expectedAssets.has(asset.name) || downloaded.has(asset.name) ||
-                asset.state !== "uploaded" || !Number.isInteger(asset.size) ||
-                asset.size <= 0
-              ) {
-                throw new Error(`Published release has invalid asset ${asset.name}`);
-              }
-              const response = await github.request(
-                "GET /repos/{owner}/{repo}/releases/assets/{asset_id}",
-                {
-                  ...context.repo,
-                  asset_id: asset.id,
-                  headers: { accept: "application/octet-stream" },
-                },
-              );
-              const data = Buffer.from(response.data);
-              if (data.byteLength !== asset.size) {
-                throw new Error(`Published asset size changed for ${asset.name}`);
-              }
-              downloaded.set(asset.name, {
-                data,
-                sha256: crypto.createHash("sha256").update(data).digest("hex"),
-              });
-            }
-            const checksum = downloaded.get("SHA256SUMS.txt").data.toString("ascii");
-            const expectedChecksum = [...expectedAssets]
-              .filter((name) => name !== "SHA256SUMS.txt")
-              .sort()
-              .map((name) => `${downloaded.get(name).sha256}  ${name}\n`)
-              .join("");
-            if (checksum !== expectedChecksum) {
-              throw new Error(`Published release ${version} has conflicting checksums`);
-            }
-
-            core.notice(`Release ${existing.html_url} matches its tagged source`);
-            core.setOutput("release_required", "false");
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Inspect the publication state of the current version
+        id: state
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make github-release-state
 
   ci:
     name: CI gate
@@ -214,7 +62,7 @@ jobs:
       security-events: write
 
   publish:
-    name: Publish release
+    name: Publish GitHub release
     needs:
       - release-state
       - ci
@@ -242,190 +90,112 @@ jobs:
           name: standalone-arm64
           path: dist
 
-      - name: Generate and verify exact release metadata
-        run: make checksums release-notes
-
-      - name: Publish exact-version release and verified executables
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          EXPECTED_REPOSITORY: kogeler/remote-ssh-mcp-server
-          RELEASE_NOTES_PATH: .artifacts/release-notes.md
-          TARGET_SHA: ${{ github.sha }}
-          VERSION_PATH: .version
+      - name: Download wheel and sdist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          script: |
-            const crypto = await import("node:crypto");
-            const fs = await import("node:fs/promises");
-            const path = await import("node:path");
-            const repository = `${context.repo.owner}/${context.repo.repo}`;
-            if (repository !== process.env.EXPECTED_REPOSITORY) {
-              throw new Error(`Refusing to publish unexpected repository ${repository}`);
-            }
-            const version = (await fs.readFile(process.env.VERSION_PATH, "utf8")).trim();
-            const body = await fs.readFile(process.env.RELEASE_NOTES_PATH, "utf8");
-            const target = process.env.TARGET_SHA;
-            if (!/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version)) {
-              throw new Error(".version is not a stable semantic version");
-            }
-            if (!body.trim()) {
-              throw new Error("release notes are empty");
-            }
+          name: python-distributions
+          path: dist
 
-            const assetPaths = [
-              "dist/remote-ssh-mcp-linux-amd64",
-              "dist/remote-ssh-mcp-linux-arm64",
-              "dist/SHA256SUMS.txt",
-            ];
-            const local = new Map();
-            for (const assetPath of assetPaths) {
-              const data = await fs.readFile(assetPath);
-              const name = path.basename(assetPath);
-              if (!data.byteLength) {
-                throw new Error(`Release asset is empty: ${name}`);
-              }
-              local.set(name, {
-                data,
-                size: data.byteLength,
-                sha256: crypto.createHash("sha256").update(data).digest("hex"),
-              });
-            }
+      - name: Publish the exact-version release and verified assets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make github-release-publish
 
-            let tag = null;
-            try {
-              tag = await github.rest.git.getRef({
-                ...context.repo,
-                ref: `tags/${version}`,
-              });
-            } catch (error) {
-              if (error.status !== 404) throw error;
-            }
-            if (
-              tag &&
-              (tag.data.object.type !== "commit" || tag.data.object.sha !== target)
-            ) {
-              throw new Error(`Tag ${version} already points to another object`);
-            }
+  # Taken from the GitHub release itself and checked against its
+  # SHA256SUMS.txt: the same files whether this run or an earlier one made the
+  # release. Only files PyPI does not have yet are handed on.
+  pypi-distributions:
+    name: Stage PyPI distributions
+    needs:
+      - release-state
+      - publish
+    if: >-
+      !cancelled() &&
+      needs.release-state.outputs.pypi_required == 'true' &&
+      (needs.publish.result == 'success' ||
+       (needs.publish.result == 'skipped' &&
+        needs.release-state.outputs.release_required == 'false'))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      upload: ${{ steps.stage.outputs.upload }}
+    steps:
+      - name: Check out release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Take the release's own verified wheel and sdist
+        id: stage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make github-pypi-distributions
+      - name: Hand the verified files to the publishing job
+        if: steps.stage.outputs.upload == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypi-distributions
+          path: dist/pypi/
+          if-no-files-found: error
+          retention-days: 1
 
-            const releases = await github.paginate(github.rest.repos.listReleases, {
-              ...context.repo,
-              per_page: 100,
-            });
-            const matches = releases.filter((item) => item.tag_name === version);
-            if (matches.length > 1) {
-              throw new Error(`Multiple releases use ${version}`);
-            }
-            let release = matches[0] || null;
-            if (!release && tag) {
-              throw new Error(`Tag ${version} exists without a recoverable draft`);
-            }
-            if (release) {
-              if (
-                !release.draft || release.name !== version || release.body !== body ||
-                release.target_commitish !== target || release.prerelease
-              ) {
-                throw new Error(`Existing release ${version} is not an exact draft`);
-              }
-            } else {
-              const created = await github.rest.repos.createRelease({
-                ...context.repo,
-                tag_name: version,
-                target_commitish: target,
-                name: version,
-                body,
-                draft: true,
-                prerelease: false,
-              });
-              release = created.data;
-            }
+  # PyPI trusts this repository, release.yml, and the pypi environment. The
+  # job holding the OIDC token runs no repository code: it only downloads the
+  # verified files and runs the pinned publishing action.
+  publish-pypi:
+    name: Publish to PyPI
+    needs: pypi-distributions
+    if: needs.pypi-distributions.outputs.upload == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/remote-ssh-mcp/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the verified wheel and sdist
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pypi-distributions
+          path: dist
+      - name: Publish with PyPI trusted publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
+          attestations: "true"
+          print-hash: "true"
 
-            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
-              ...context.repo,
-              release_id: release.id,
-              per_page: 100,
-            });
-            const existing = new Set();
-            for (const asset of assets) {
-              const expected = local.get(asset.name);
-              if (!expected || existing.has(asset.name) || asset.state !== "uploaded") {
-                throw new Error(`Unexpected or duplicate draft asset ${asset.name}`);
-              }
-              const response = await github.request(
-                "GET /repos/{owner}/{repo}/releases/assets/{asset_id}",
-                {
-                  ...context.repo,
-                  asset_id: asset.id,
-                  headers: { accept: "application/octet-stream" },
-                },
-              );
-              const data = Buffer.from(response.data);
-              const digest = crypto.createHash("sha256").update(data).digest("hex");
-              if (data.byteLength !== expected.size || digest !== expected.sha256) {
-                throw new Error(`Draft asset ${asset.name} conflicts with gated bytes`);
-              }
-              existing.add(asset.name);
-            }
-            for (const [name, expected] of local) {
-              if (existing.has(name)) continue;
-              const uploaded = await github.rest.repos.uploadReleaseAsset({
-                ...context.repo,
-                release_id: release.id,
-                name,
-                data: expected.data,
-                headers: {
-                  "content-type": "application/octet-stream",
-                  "content-length": expected.size,
-                },
-              });
-              if (
-                uploaded.status !== 201 || uploaded.data.name !== name ||
-                uploaded.data.state !== "uploaded" || uploaded.data.size !== expected.size
-              ) {
-                throw new Error(`Release upload was not verified: ${name}`);
-              }
-            }
-
-            const finalAssets = await github.paginate(
-              github.rest.repos.listReleaseAssets,
-              {...context.repo, release_id: release.id, per_page: 100},
-            );
-            if (finalAssets.length !== local.size) {
-              throw new Error("Final draft asset inventory is incomplete");
-            }
-            for (const asset of finalAssets) {
-              const expected = local.get(asset.name);
-              if (!expected || asset.state !== "uploaded" || asset.size !== expected.size) {
-                throw new Error(`Final draft asset metadata conflicts: ${asset.name}`);
-              }
-              const response = await github.request(
-                "GET /repos/{owner}/{repo}/releases/assets/{asset_id}",
-                {
-                  ...context.repo,
-                  asset_id: asset.id,
-                  headers: { accept: "application/octet-stream" },
-                },
-              );
-              const digest = crypto.createHash("sha256")
-                .update(Buffer.from(response.data)).digest("hex");
-              if (digest !== expected.sha256) {
-                throw new Error(`Final draft asset hash conflicts: ${asset.name}`);
-              }
-            }
-
-            const published = await github.rest.repos.updateRelease({
-              ...context.repo,
-              release_id: release.id,
-              tag_name: version,
-              target_commitish: target,
-              name: version,
-              body,
-              draft: false,
-              prerelease: false,
-            });
-            if (
-              published.data.tag_name !== version || published.data.name !== version ||
-              published.data.body !== body || published.data.target_commitish !== target ||
-              published.data.draft || published.data.prerelease
-            ) {
-              throw new Error(`Published release ${version} failed exact verification`);
-            }
-            core.notice(`Published ${published.data.html_url}`);
+  # The registry checks the PyPI package and the mcp-name line of its
+  # description, so it follows PyPI: published by this run or there already.
+  # GitHub OIDC proves the io.github.kogeler namespace.
+  publish-mcp-registry:
+    name: Publish to the MCP Registry
+    needs:
+      - release-state
+      - publish
+      - pypi-distributions
+      - publish-pypi
+    if: >-
+      !cancelled() &&
+      needs.release-state.outputs.registry_required == 'true' &&
+      (needs.publish.result == 'success' ||
+       needs.release-state.outputs.release_required == 'false') &&
+      (needs.publish-pypi.result == 'success' ||
+       needs.release-state.outputs.pypi_required == 'false' ||
+       (needs.pypi-distributions.result == 'success' &&
+        needs.pypi-distributions.outputs.upload == 'false'))
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Publish server.json
+        run: make github-mcp-registry-publish

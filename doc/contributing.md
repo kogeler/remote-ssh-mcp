@@ -33,8 +33,10 @@ rsync, and sudo programs rather than real identities or hosts.
 `make check` includes lint and format validation, strict mypy, Bandit, branch
 coverage, syntax and shell checks, network and container confinement,
 lock validity, minimum-Python compatibility, workflow validation, policy,
-and version checks. `make ci` additionally runs the strict online dependency
-audit of the complete locked graph.
+version checks, and the wheel and sdist build with its installed-package MCP
+handshake. `make ci` additionally runs the strict online dependency audit of
+the complete locked graph and validates the generated MCP Registry
+`server.json` with the pinned `mcp-publisher`.
 
 When changing startup, packaging, or dependencies, also run
 `make standalone smoke-standalone` on the current native architecture. CI runs
@@ -117,9 +119,13 @@ independently and against this consumer.
 
 Use an imperative subject and explain the need, security and cleanup effects,
 and exact validation. Third-party workflow actions remain pinned to full
-commit SHAs. The pull-request workflow has read-only contents permission.
-Release runs only on trusted direct pushes to `main`; write access stays
-confined to the individual job that needs it.
+commit SHAs. A workflow step is a pinned action or one `make` target; put any
+decision in a tested `make github-*` target (`make/github.mk`) backed by
+standard-library Python under `.github/scripts/`, never in workflow YAML. The
+pull-request workflow has read-only contents permission. Release runs only on
+trusted direct pushes to `main` and publishes the GitHub release, PyPI, and
+the MCP Registry; write access and OIDC identity stay confined to the
+individual job that needs them.
 
 Add release-worthy changes to the existing `## Unreleased` section in
 [`CHANGELOG.md`](../CHANGELOG.md). Keep `.version` unchanged in an ordinary

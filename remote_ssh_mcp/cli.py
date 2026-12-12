@@ -107,11 +107,37 @@ def main(
     *,
     repository_root: Path | None = None,
 ) -> int:
+    """Run with an explicit root, or with the checkout owning the active venv.
+
+    ``python -m remote_ssh_mcp`` (the checkout launcher), the standalone
+    executable, and the explicit-root script enter here. Without an explicit
+    root this never falls back to the installed per-user state root.
+    """
+    return _serve(argv, repository_root=repository_root, installed=False)
+
+
+def installed_main(argv: Sequence[str] | None = None) -> int:
+    """Run the console script of an installed distribution (pip, pipx, uvx).
+
+    Its local root is always the private per-user state directory, never a
+    checkout, the current directory, or the package location.
+    """
+    return _serve(argv, repository_root=None, installed=True)
+
+
+def _serve(
+    argv: Sequence[str] | None,
+    *,
+    repository_root: Path | None,
+    installed: bool,
+) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
     try:
-        config = RuntimeConfig.from_namespace(args, repository_root=repository_root)
+        config = RuntimeConfig.from_namespace(
+            args, repository_root=repository_root, installed=installed
+        )
     except RemoteMCPError as error:
         parser.error(error.message)
 

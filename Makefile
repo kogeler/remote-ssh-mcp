@@ -47,15 +47,28 @@ COVERAGE_TOTAL := coverage-total.txt
 RELEASE_NOTES := $(ARTIFACTS)/release-notes.md
 NORMALIZATION_EPOCH := 315532800
 STANDALONE_ARCH ?=
+# The wheel and sdist that a release publishes and PyPI receives.
+PYTHON_DIST := dist/python
+# The MCP Registry entry and the pinned publisher (.github/scripts/mcp_registry.py).
+MCP_REGISTRY := .github/scripts/mcp_registry.py
+MCP_TOOLS := $(VENV_ROOT)/tools
+MCP_SERVER_JSON := $(ARTIFACTS)/mcp/server.json
+# Device login locally; the release workflow uses github-oidc.
+MCP_REGISTRY_LOGIN ?= github
 ANNOTATE := .github/scripts/annotate-diagnostics.sh
 SOURCES := remote_ssh_mcp tests tools/container_payload.py \
 	tools/audit_docs_site.py tools/build_standalone.py tools/checksums.py \
-	tools/smoke_standalone.py \
+	tools/normalize_dist.py tools/smoke_package.py tools/smoke_standalone.py \
 	tools/standalone_entry.py tools/verify_standalone.py \
 	.github/scripts/dependency_audit.py .github/scripts/license_policy.py \
-	.github/scripts/pr_body.py \
+	.github/scripts/github_api.py .github/scripts/github_workflows.py \
+	.github/scripts/mcp_registry.py .github/scripts/pr_body.py \
 	.github/scripts/version.py \
 	doc/site remote-ssh-mcp.py
+# Workflow adapters that hold the job token or run downloaded tools.
+WORKFLOW_SCRIPTS := .github/scripts/github_api.py \
+	.github/scripts/github_workflows.py .github/scripts/mcp_registry.py \
+	.github/scripts/pr_body.py
 SHELL_FILES := remote-ssh-mcp containers/toolbox/entrypoint.sh \
 	containers/live-target/entrypoint.sh containers/live-target/install-base.sh \
 	$(ANNOTATE)
@@ -63,6 +76,7 @@ ACTIONLINT_IMAGE := docker.io/rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb
 
 include make/container.mk
 include make/live.mk
+include make/github.mk
 
 .PHONY: help uv-venv runtime-venv dev-venv lint-venv standalone-venv docs-venv \
 	lock lock-check refresh-dependencies format format-check lint type-check \
@@ -71,6 +85,7 @@ include make/live.mk
 	test-network-block confinement-test coverage-report syntax \
 	shellcheck version-check version-sync release-notes \
 	compatibility-python audit audit-raw licenses outdated \
+	mcp-server-json mcp-publisher mcp-registry-validate mcp-registry-publish \
 	validator-image-actionlint validate-actions check ci clean
 
 help:
@@ -81,7 +96,8 @@ help:
 		'make refresh-dependencies  Upgrade the complete locked graph' \
 		'make format        Apply Ruff fixes and formatting' \
 		'make test          Run the ordinary parallel test suite' \
-		'make package       Build and install-test wheel and source archive' \
+		'make package       Build, verify, and smoke the wheel and sdist' \
+		'                  (fresh locked venv, MCP stdio handshake)' \
 		'make standalone    Build and validate this host architecture binary' \
 		'make smoke-standalone  Exercise the native binary outside the source tree' \
 		'make docs-audit    Render and audit the documentation site' \
@@ -94,12 +110,17 @@ help:
 		'make version-check Verify exact release metadata' \
 		'make version-sync  Mirror .version into metadata and uv.lock' \
 		'make release-notes Render notes for the current version' \
+		'make mcp-server-json      Write the MCP Registry server.json' \
+		'make mcp-registry-validate Validate it with the pinned mcp-publisher' \
+		'make mcp-registry-publish Publish it manually (MCP_REGISTRY_LOGIN=github)' \
 		'make images        Build the project development and live images' \
 		'make live-test     Run the automatic ephemeral-key MCP live matrix' \
 		'make live-fido-test PUBLIC_KEY=... IDENTITY_FILE=...' \
 		'                  Run the operator-controlled hardware-key matrix' \
 		'make check         Run tests, linters, packaging, policy, and compatibility' \
-		'make ci            Run make check plus the vulnerability audit'
+		'make ci            Run make check, the vulnerability audit, and' \
+		'                  the MCP Registry validation' \
+		'make github-...    GitHub workflow adapters (make/github.mk)'
 
 uv-venv:
 	@if [[ ! -x '$(UV)' ]] || \
@@ -171,7 +192,7 @@ type-check: dev-venv
 bandit: dev-venv
 	@$(DEV_PYTHON) -m bandit -q -c pyproject.toml -r \
 		remote_ssh_mcp remote-ssh-mcp.py tools/audit_docs_site.py \
-		doc/site/hooks.py .github/scripts/pr_body.py
+		doc/site/hooks.py $(WORKFLOW_SCRIPTS)
 
 test: dev-venv
 	@mkdir -p $(ARTIFACTS)
@@ -185,46 +206,22 @@ test: dev-venv
 host-tests: dev-venv
 	@$(DEV_PYTHON) -m pytest -m host --no-cov
 
+# Built reproducibly from this checkout without network access, normalized so
+# every CI run yields the same bytes, then verified and installed into a fresh
+# locked venv outside the source tree whose console script must complete an
+# MCP stdio handshake.
 package: dev-venv
-	@if [[ -e '$(ARTIFACTS)/dist' ]]; then \
-		find '$(ARTIFACTS)/dist' -depth -delete; \
-	fi
-	@if [[ -e '$(ARTIFACTS)/package-install' ]]; then \
-		find '$(ARTIFACTS)/package-install' -depth -delete; \
-	fi
-	@mkdir -p '$(ARTIFACTS)/dist' '$(ARTIFACTS)/package-install'
-	@$(DEV_PYTHON) -m build --no-isolation --wheel --sdist \
-		--outdir '$(ARTIFACTS)/dist' .
-	@mapfile -t wheels < <(find '$(ARTIFACTS)/dist' -maxdepth 1 \
-		-type f -name '*.whl' -print); \
-		mapfile -t sdists < <(find '$(ARTIFACTS)/dist' -maxdepth 1 \
-		-type f -name '*.tar.gz' -print); \
-		[[ $${#wheels[@]} -eq 1 && $${#sdists[@]} -eq 1 ]] || { \
-			printf 'expected exactly one wheel and one sdist\n' >&2; exit 1; \
-		}; \
-		'$(DEV_PYTHON)' -m pip install --quiet --no-deps \
-			--target '$(ARTIFACTS)/package-install' "$${wheels[0]}"; \
-		install_root=$$(realpath '$(ARTIFACTS)/package-install'); \
-		entry_point="$$install_root/bin/remote-ssh-mcp"; \
-		test -x "$$entry_point"; \
-		cd /tmp; \
-		PYTHONPATH="$$install_root" '$(CURDIR)/$(DEV_PYTHON)' -c \
-			'import pathlib, remote_ssh_mcp; assert pathlib.Path(remote_ssh_mcp.__file__).is_relative_to(pathlib.Path("'"$$install_root"'"))'; \
-		EXPECTED_ROOT='$(CURDIR)' PYTHONPATH="$$install_root" \
-			'$(CURDIR)/$(DEV_PYTHON)' -c \
-			'import os, pathlib; from remote_ssh_mcp.config import runtime_repository_root; assert runtime_repository_root() == pathlib.Path(os.environ["EXPECTED_ROOT"]).resolve()'; \
-		PYTHONPATH="$$install_root" "$$entry_point" --help >/dev/null; \
-		if PYTHONPATH="$$install_root" "$$entry_point" --connect-timeout 0 \
-			>"$$install_root/operational.stdout" \
-			2>"$$install_root/operational.stderr"; then \
-			printf 'invalid operational probe unexpectedly passed\n' >&2; exit 1; \
-		fi; \
-		grep -F 'connect timeout must be between' \
-			"$$install_root/operational.stderr" >/dev/null; \
-		cd '$(CURDIR)'; \
-		for path in build remote_ssh_mcp.egg-info; do \
-			if [[ -e "$$path" ]]; then find "$$path" -depth -delete; fi; \
-		done
+	@if [[ -e '$(PYTHON_DIST)' ]]; then find '$(PYTHON_DIST)' -depth -delete; fi
+	@mkdir -p '$(PYTHON_DIST)'
+	@SOURCE_DATE_EPOCH='$(NORMALIZATION_EPOCH)' $(DEV_PYTHON) -m build \
+		--no-isolation --wheel --sdist --outdir '$(PYTHON_DIST)' . >/dev/null
+	@for path in build remote_ssh_mcp.egg-info; do \
+		if [[ -e "$$path" ]]; then find "$$path" -depth -delete; fi; \
+	done
+	@$(DEV_PYTHON) -I tools/normalize_dist.py '$(PYTHON_DIST)' \
+		--epoch '$(NORMALIZATION_EPOCH)'
+	@$(DEV_PYTHON) -I tools/smoke_package.py '$(PYTHON_DIST)' \
+		--uv '$(UV)' --python '$(PROJECT_PYTHON)' --build-python '$(DEV_PYTHON)'
 
 standalone: standalone-venv
 	@arch=$$($(STANDALONE_PYTHON) -c \
@@ -299,6 +296,25 @@ release-notes:
 	@mkdir -p $(ARTIFACTS)
 	@$(SYSTEM_PYTHON) .github/scripts/version.py notes --output $(RELEASE_NOTES)
 
+mcp-server-json:
+	@$(SYSTEM_PYTHON) $(MCP_REGISTRY) server-json --output '$(MCP_SERVER_JSON)'
+
+# Downloads the pinned release archive once, verifies its SHA-256, and
+# extracts the binary from that verified archive on every use.
+mcp-publisher:
+	@$(SYSTEM_PYTHON) $(MCP_REGISTRY) fetch --directory '$(MCP_TOOLS)'
+
+mcp-registry-validate: mcp-server-json
+	@$(SYSTEM_PYTHON) $(MCP_REGISTRY) validate \
+		--server-json '$(MCP_SERVER_JSON)' --directory '$(MCP_TOOLS)'
+
+# Publication normally belongs to the release workflow; this is the manual
+# fallback after PyPI already has the version.
+mcp-registry-publish: mcp-server-json
+	@$(SYSTEM_PYTHON) $(MCP_REGISTRY) publish \
+		--server-json '$(MCP_SERVER_JSON)' --directory '$(MCP_TOOLS)' \
+		--login '$(MCP_REGISTRY_LOGIN)'
+
 # The universal lock already covers the declared minimum Python, so the
 # compatibility run installs the same locked graph instead of resolving anew.
 compatibility-python: compatibility-image
@@ -340,7 +356,7 @@ check: lint format-check type-check bandit test package docs-audit test-network-
 	confinement-test syntax shellcheck lock-check version-check \
 	compatibility-python licenses validate-actions
 
-ci: check audit
+ci: check audit mcp-registry-validate
 
 clean:
 	@find remote_ssh_mcp tests tools doc/site .github/scripts -type f \
@@ -348,7 +364,7 @@ clean:
 	@find remote_ssh_mcp tests tools doc/site .github/scripts -depth -type d \
 		-name __pycache__ -empty -delete
 	@for path in '$(RUNTIME_VENV)' '$(DEV_VENV)' '$(LINT_VENV)' \
-		'$(STANDALONE_VENV)' '$(DOCS_VENV)' '$(UV_VENV)' \
+		'$(STANDALONE_VENV)' '$(DOCS_VENV)' '$(UV_VENV)' '$(MCP_TOOLS)' \
 		.pytest_cache .ruff_cache .mypy_cache .coverage coverage.xml .artifacts \
 		__pycache__ build dist site remote_ssh_mcp.egg-info; do \
 		if [[ -e "$$path" ]]; then find "$$path" -depth -delete; fi; \

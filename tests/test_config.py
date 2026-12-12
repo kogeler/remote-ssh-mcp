@@ -11,6 +11,7 @@ from remote_ssh_mcp.cli import build_parser
 from remote_ssh_mcp.config import (
     ConnectionSpec,
     RuntimeConfig,
+    installed_state_root,
     runtime_repository_root,
     validate_ssh_alias,
     validate_ssh_host,
@@ -231,3 +232,133 @@ def test_session_and_transfer_limits_default_and_accept_bounds(tmp_path: Path) -
     )
     assert bounded.max_sessions == 32
     assert bounded.max_transfers == 16
+
+
+def _installed_environment(tmp_path: Path) -> dict[str, str]:
+    return {"XDG_STATE_HOME": str(tmp_path / "state"), "HOME": str(tmp_path / "home")}
+
+
+def test_installed_root_is_a_new_private_xdg_state_directory(tmp_path: Path) -> None:
+    root = installed_state_root(_installed_environment(tmp_path))
+
+    assert root == tmp_path / "state" / "remote-ssh-mcp"
+    for path in (tmp_path / "state", root):
+        assert path.is_dir() and not path.is_symlink()
+        assert path.stat().st_mode & 0o777 == 0o700
+    assert installed_state_root(_installed_environment(tmp_path)) == root
+
+
+def test_installed_root_tightens_an_existing_owned_directory(tmp_path: Path) -> None:
+    root = tmp_path / "state" / "remote-ssh-mcp"
+    root.mkdir(parents=True, mode=0o755)
+    root.chmod(0o755)
+    (tmp_path / "state").chmod(0o755)
+
+    assert installed_state_root(_installed_environment(tmp_path)) == root
+    assert root.stat().st_mode & 0o777 == 0o700
+    # Existing XDG ancestors belong to the user and are left as they are.
+    assert (tmp_path / "state").stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.parametrize("xdg_state_home", [None, "", "relative/state"])
+def test_installed_root_defaults_to_home_local_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    xdg_state_home: str | None,
+) -> None:
+    unrelated_cwd = tmp_path / "cwd"
+    unrelated_cwd.mkdir()
+    monkeypatch.chdir(unrelated_cwd)
+    environment = {"HOME": str(tmp_path / "home")}
+    if xdg_state_home is not None:
+        environment["XDG_STATE_HOME"] = xdg_state_home
+
+    root = installed_state_root(environment)
+
+    assert root == tmp_path / "home" / ".local" / "state" / "remote-ssh-mcp"
+    for path in (tmp_path / "home", tmp_path / "home/.local", root.parent, root):
+        assert path.stat().st_mode & 0o777 == 0o700
+    assert not any(unrelated_cwd.iterdir())
+
+
+def test_installed_root_falls_back_to_the_account_home_never_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config_module, "_account_home", lambda: str(tmp_path / "pw"))
+
+    root = installed_state_root({"HOME": "relative-home"})
+
+    assert root == tmp_path / "pw" / ".local" / "state" / "remote-ssh-mcp"
+    monkeypatch.setattr(config_module, "_account_home", lambda: None)
+    with pytest.raises(RemoteMCPError, match="no absolute home directory"):
+        installed_state_root({})
+
+
+@pytest.mark.parametrize("kind", ["symlink", "file"])
+def test_installed_root_must_be_a_real_directory(tmp_path: Path, kind: str) -> None:
+    state = tmp_path / "state"
+    state.mkdir()
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    if kind == "symlink":
+        (state / "remote-ssh-mcp").symlink_to(target)
+    else:
+        (state / "remote-ssh-mcp").write_text("not a directory\n", encoding="utf-8")
+
+    with pytest.raises(RemoteMCPError, match="must be a real directory") as raised:
+        installed_state_root(_installed_environment(tmp_path))
+    assert str(tmp_path) not in raised.value.message
+
+
+def test_installed_root_must_be_owned_by_the_current_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = config_module.os.getuid()
+    monkeypatch.setattr(config_module.os, "getuid", lambda: owner + 1)
+
+    with pytest.raises(RemoteMCPError, match="owned by the current user"):
+        installed_state_root(_installed_environment(tmp_path))
+
+
+def test_installed_root_reports_an_uncreatable_location(tmp_path: Path) -> None:
+    (tmp_path / "state").write_text("a file blocks the state directory\n")
+
+    with pytest.raises(RemoteMCPError, match="cannot be created") as raised:
+        installed_state_root(_installed_environment(tmp_path))
+    assert str(tmp_path) not in raised.value.message
+
+
+def test_installed_mode_uses_only_the_state_root_and_validates_options_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in _installed_environment(tmp_path).items():
+        monkeypatch.setenv(name, value)
+    checkout_root = tmp_path / "checkout"
+    checkout_root.mkdir()
+
+    with pytest.raises(RemoteMCPError, match="must be between"):
+        RuntimeConfig.from_namespace(
+            namespace("--connect-timeout", "0"), installed=True
+        )
+    assert not (tmp_path / "state").exists()
+
+    config = RuntimeConfig.from_namespace(namespace(), installed=True)
+    assert config.repository_root == tmp_path / "state" / "remote-ssh-mcp"
+    with pytest.raises(ValueError, match="selects its own state root"):
+        RuntimeConfig.from_namespace(
+            namespace(), repository_root=checkout_root, installed=True
+        )
+
+
+def test_checkout_mode_never_falls_back_to_the_installed_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in _installed_environment(tmp_path).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(config_module.sys, "prefix", "/usr")
+    monkeypatch.setattr(config_module.sys, "base_prefix", "/usr")
+
+    with pytest.raises(RemoteMCPError, match="project-owned virtual environment"):
+        RuntimeConfig.from_namespace(namespace())
+    assert not (tmp_path / "state").exists()

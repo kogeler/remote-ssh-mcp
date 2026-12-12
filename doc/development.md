@@ -39,14 +39,36 @@ whose `.venvs/<machine-user-key>/` directory owns the active venv. A global inte
 current directory, and the package's `site-packages` location are not accepted
 as substitute roots.
 
+The entry point, never the environment, selects the local root, and no mode
+falls back to another:
+
+| Entry point | Local root |
+| --- | --- |
+| `./remote-ssh-mcp` launcher, `python -m remote_ssh_mcp` (`cli.main`) | the checkout owning the active machine-scoped venv |
+| `remote-ssh-mcp.py` and the standalone executable (`cli.main(repository_root=...)`) | the explicit root or the executable's directory |
+| `remote-ssh-mcp` console script of an installed package, such as `uvx remote-ssh-mcp` (`cli.installed_main`) | `${XDG_STATE_HOME:-$HOME/.local/state}/remote-ssh-mcp` |
+
+`remote_ssh_mcp.config.installed_state_root()` uses only an absolute
+`XDG_STATE_HOME`, otherwise the absolute `HOME` or the account's home
+directory. It creates missing directories with mode `0700`, requires the final
+directory to be a real directory owned by the current user rather than a
+symbolic link, and tightens it to `0700`. The installed mode never uses the
+current directory or `site-packages`. The console script that
+`make runtime-venv` also places in `venv-runtime/bin/` is that installed
+entry point; the checkout launcher stays the documented source entry.
+
 `make test` runs the ordinary parallel pytest suite with branch coverage.
 `make host-tests` runs the explicitly marked launcher cases. `make check`
 combines formatting, lint, strict typing, Bandit, tests, network and container
 confinement proofs, lock validity, compatibility, policy, workflow,
-version, Python compilation, shell validation, and a network-free wheel/source
-archive build. The package gate installs the wheel into an isolated target and
-executes its declared `remote-ssh-mcp` entry point outside the source tree,
-including runtime-root and configuration validation rather than only `--help`.
+version, Python compilation, shell validation, and a network-free,
+reproducible wheel/source archive build. The package gate installs the wheel
+into a fresh locked venv outside the source tree and completes an MCP stdio
+handshake through its declared `remote-ssh-mcp` console script, including
+state-root and configuration validation rather than only `--help`. `make ci`
+adds the vulnerability audit and `make mcp-registry-validate`, which validates
+the generated `server.json` with the pinned `mcp-publisher` against the MCP
+Registry.
 
 `make standalone smoke-standalone` builds the current native Linux executable
 with the separate hash-locked PyInstaller environment, validates its ELF

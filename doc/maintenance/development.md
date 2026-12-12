@@ -15,12 +15,24 @@ a printable inventory: a new license or a changed exact exception must be
 reviewed locally before relying on the pull-request Dependency Review job.
 
 After the locked development environment is prepared, `make package` builds
-both wheel and source archive without build isolation or network access. It
-installs the wheel into a clean target and runs the declared console entry
-point from that artifact, outside the source directory. The gate also proves
-that an operational console launch resolves the marked project owning the
-active machine-scoped venv, never the artifact's `site-packages` path. Editable imports alone
-are never packaging evidence.
+both wheel and source archive into `dist/python/` without build isolation or
+network access and normalizes their timestamps, owners, and modes so every
+build yields the same bytes. It verifies the wheel's metadata and contents
+against `pyproject.toml`, rebuilds the wheel from the sdist, and installs the
+wheel into a fresh venv outside the source tree that holds the locked runtime
+graph and nothing else. From a foreign working directory it runs the declared
+console script, which selects the installed state root under a temporary
+`XDG_STATE_HOME`, completes an MCP stdio `initialize` and `tools/list`
+exchange, and leaves only private `0700` state behind. The same venv's
+`python -m remote_ssh_mcp` must still refuse to run outside a checkout.
+Editable imports alone are never packaging evidence.
+
+The GitHub workflow adapters under `.github/scripts/` are standard-library
+only, because the jobs that run them install nothing first. Their tests fake
+every HTTP answer and never reach GitHub, PyPI, or the MCP Registry.
+`make mcp-registry-validate` is the only target that asks a public service
+(the MCP Registry's validation endpoint); it is part of `make ci`, not
+`make check`.
 
 `make docs-audit` prepares the dedicated `docs`-group environment, renders
 the documentation, and audits the output. Environment preparation may download

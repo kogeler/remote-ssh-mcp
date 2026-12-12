@@ -96,7 +96,11 @@ def _changelog_body(root: Path, version: Version) -> str:
         changelog = path.read_text(encoding="utf-8")
     except OSError as err:
         raise VersionError(f"cannot read CHANGELOG.md: {err}") from err
+    return changelog_body(changelog, version)
 
+
+def changelog_body(changelog: str, version: Version) -> str:
+    """Extract exactly one non-empty section for a version from changelog text."""
     heading = re.compile(
         rf"^## {re.escape(str(version))} - [0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$",
         re.MULTILINE,
@@ -214,9 +218,38 @@ def _sync_mirrors(root: Path, *, check: bool) -> Version:
 
 def _release_notes(root: Path, version: Version) -> str:
     """Build a release body from the matching changelog section."""
-    body = _changelog_body(root, version)
+    path = root / "CHANGELOG.md"
+    try:
+        changelog = path.read_text(encoding="utf-8")
+    except OSError as err:
+        raise VersionError(f"cannot read CHANGELOG.md: {err}") from err
+    return release_notes(changelog, version)
+
+
+def release_notes(changelog: str, version: Version) -> str:
+    """Build the exact release body from changelog text."""
+    body = changelog_body(changelog, version)
     changelog_url = f"{REPOSITORY_URL}/blob/{version}/CHANGELOG.md"
     return f"{body}\n\nFull changelog: {changelog_url}\n"
+
+
+def check_progression(
+    root: Path,
+    base: Version | None = None,
+    unpublished_base: Version | None = None,
+) -> Version:
+    """Validate current metadata and, with a base, its strict progression."""
+    version = _validate_current(root)
+    if unpublished_base is not None and base is None:
+        raise VersionError("--unpublished-base-version requires a base")
+    if base is not None:
+        _require_increment(version, base, unpublished_base)
+    return version
+
+
+def read_version(root: Path) -> Version:
+    """Read the only human-maintained version source."""
+    return _read_version(root)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -251,27 +284,23 @@ def _run(args: argparse.Namespace) -> None:
         print(_read_version(root))
         return
 
-    version = _validate_current(root)
     if args.command == "check":
         base: Version | None = None
         if args.base_root is not None:
             base = _version_from_base_tree(args.base_root.resolve())
         elif args.base_version is not None:
             base = Version.parse(args.base_version, source="--base-version")
-        if args.unpublished_base_version is not None and base is None:
-            raise VersionError("--unpublished-base-version requires a base")
-        if base is not None:
-            unpublished_base = (
-                Version.parse(
-                    args.unpublished_base_version,
-                    source="--unpublished-base-version",
-                )
-                if args.unpublished_base_version is not None
-                else None
+        unpublished_base = (
+            Version.parse(
+                args.unpublished_base_version,
+                source="--unpublished-base-version",
             )
-            _require_increment(version, base, unpublished_base)
-        print(version)
+            if args.unpublished_base_version is not None
+            else None
+        )
+        print(check_progression(root, base, unpublished_base))
         return
+    version = _validate_current(root)
     if args.command == "notes":
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(_release_notes(root, version), encoding="utf-8")

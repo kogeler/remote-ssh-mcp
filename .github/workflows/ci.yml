@@ -32,8 +32,11 @@ concurrency:
 env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
-# Python packages come only from uv.lock: exact versions, checked by hash,
-# third-party wheels only. Make installs the hash-pinned uv itself.
+# A trigger, not a build system: every step is a pinned action or one make
+# target, and the logic behind those targets is tested project code
+# (make/github.mk, .github/scripts/). Python packages come only from uv.lock:
+# exact versions, checked by hash, third-party wheels only. Make installs the
+# hash-pinned uv itself.
 jobs:
   quality:
     name: Tests, linters, and Python compatibility
@@ -65,6 +68,8 @@ jobs:
             runner: ubuntu-26.04
           - architecture: arm64
             runner: ubuntu-26.04-arm
+    env:
+      STANDALONE_ARCH: ${{ matrix.architecture }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,15 +80,40 @@ jobs:
         with:
           python-version: "3.14"
       - name: Build and smoke the native executable
-        run: >-
-          make standalone smoke-standalone SYSTEM_PYTHON=python
-          STANDALONE_ARCH=${{ matrix.architecture }}
+        run: make standalone smoke-standalone SYSTEM_PYTHON=python
       - name: Preserve exact standalone release candidate
         if: inputs.upload_release_artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: standalone-${{ matrix.architecture }}
           path: dist/remote-ssh-mcp-linux-${{ matrix.architecture }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # The wheel and sdist that a release publishes and PyPI receives, built
+  # reproducibly here, smoke-tested through the installed console script, and
+  # the MCP Registry entry that points to them.
+  package:
+    name: Python package and MCP Registry entry
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.14
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Build, verify, and smoke the distributions; validate server.json
+        run: make package mcp-registry-validate SYSTEM_PYTHON=python
+      - name: Preserve exact Python release candidates
+        if: inputs.upload_release_artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-distributions
+          path: dist/python/
           if-no-files-found: error
           retention-days: 1
 
@@ -113,7 +143,7 @@ jobs:
         with:
           python-version: "3.14"
       - name: Audit every locked dependency group
-        run: make audit SYSTEM_PYTHON=python AUDIT_BASE_REF="$AUDIT_BASE_REF"
+        run: make audit SYSTEM_PYTHON=python
 
   dependency-review:
     name: Dependency review
@@ -140,92 +170,15 @@ jobs:
     timeout-minutes: 10
     env:
       BASE_REF: ${{ inputs.base_ref || github.event.pull_request.base.sha || github.event.before }}
-      ZERO_SHA: "0000000000000000000000000000000000000000"
     steps:
       - name: Check out proposed revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Resolve exact published and base versions
-        id: baseline
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Compare exact base, proposed, and published versions
         env:
-          EXPECTED_REPOSITORY: kogeler/remote-ssh-mcp-server
-          VERSION_PATH: .version
-        with:
-          script: |
-            const fs = await import("node:fs/promises");
-            const repository = `${context.repo.owner}/${context.repo.repo}`;
-            if (repository !== process.env.EXPECTED_REPOSITORY) {
-              throw new Error(`Refusing to inspect unexpected repository ${repository}`);
-            }
-            const current = (await fs.readFile(process.env.VERSION_PATH, "utf8")).trim();
-            const stable = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
-            if (!stable.test(current)) throw new Error(".version is not stable X.Y.Z");
-
-            let base = "0.0.0";
-            const baseRef = process.env.BASE_REF;
-            if (baseRef && baseRef !== process.env.ZERO_SHA) {
-              const response = await github.rest.repos.getContent({
-                ...context.repo,
-                path: ".version",
-                ref: baseRef,
-              });
-              if (
-                Array.isArray(response.data) || response.data.type !== "file" ||
-                response.data.encoding !== "base64" ||
-                typeof response.data.content !== "string"
-              ) {
-                throw new Error("base .version is not a Base64 repository file");
-              }
-              base = Buffer.from(
-                response.data.content.replace(/\n/g, ""),
-                "base64",
-              ).toString("utf8").trim();
-            }
-            if (!stable.test(base)) throw new Error("base version is not stable X.Y.Z");
-
-            let publishedCurrent = false;
-            let unpublished = "";
-            try {
-              const currentRelease = await github.rest.repos.getReleaseByTag({
-                ...context.repo,
-                tag: current,
-              });
-              publishedCurrent = currentRelease.data.tag_name === current &&
-                !currentRelease.data.draft && !currentRelease.data.prerelease;
-            } catch (error) {
-              if (error.status !== 404) throw error;
-            }
-            if (!publishedCurrent) {
-              unpublished = "0.0.0";
-              try {
-                const latest = await github.rest.repos.getLatestRelease({ ...context.repo });
-                unpublished = latest.data.tag_name;
-              } catch (latestError) {
-                if (latestError.status !== 404) throw latestError;
-              }
-              if (!stable.test(unpublished)) {
-                throw new Error("latest release is not a stable X.Y.Z tag");
-              }
-            }
-            core.setOutput("base_version", base);
-            core.setOutput("published_current_version", String(publishedCurrent));
-            core.setOutput("unpublished_base_version", unpublished);
-      - name: Compare exact base and proposed versions
-        env:
-          BASE_VERSION: ${{ steps.baseline.outputs.base_version }}
-          PUBLISHED_CURRENT_VERSION: ${{ steps.baseline.outputs.published_current_version }}
-          UNPUBLISHED_BASE_VERSION: ${{ steps.baseline.outputs.unpublished_base_version }}
-        run: |
-          current_version="$(tr -d '\r\n' < .version)"
-          args=""
-          if [[ "$current_version" != "$BASE_VERSION" ]]; then
-            args="--base-version $BASE_VERSION"
-          elif [[ "$PUBLISHED_CURRENT_VERSION" != "true" ]]; then
-            args="--base-version $BASE_VERSION --unpublished-base-version $UNPUBLISHED_BASE_VERSION"
-          fi
-          make version-check SYSTEM_PYTHON=python VERSION_ARGS="$args"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make github-version-check
 
   codeql:
     name: CodeQL (${{ matrix.language }})
@@ -280,14 +233,18 @@ jobs:
   # The only check the default-branch ruleset requires, so renamed jobs or
   # matrix changes can never leave a pull request waiting for a check that does
   # not report. always() keeps it reporting when a job fails or is cancelled,
-  # because a skipped required check would count as passing. Dependency review
-  # is skipped by design outside pull requests.
+  # because a skipped required check would count as passing. The decision is
+  # make github-ci-result: any failed or cancelled job fails it, and on a pull
+  # request so does any skipped job. Dependency review is skipped by design
+  # outside pull requests. A failure to check out or run the decision fails the
+  # check too.
   result:
     name: CI result
     if: always()
     needs:
       - quality
       - standalone
+      - package
       - audit
       - dependency-review
       - version
@@ -296,9 +253,11 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Fail unless every CI job succeeded
-        if: >-
-          contains(needs.*.result, 'failure') ||
-          contains(needs.*.result, 'cancelled') ||
-          (github.event_name == 'pull_request' && contains(needs.*.result, 'skipped'))
-        run: exit 1
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: make github-ci-result
