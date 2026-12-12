@@ -30,6 +30,27 @@ SSH transport library have their own changelog.
   place without replacement; free space is checked on that filesystem too. A
   destination that appears while a download runs fails with
   `local_path_exists` and removes the now-useless partial.
+- Published the package to PyPI as `remote-ssh-mcp`; `uvx remote-ssh-mcp` now
+  runs the server. Its `remote-ssh-mcp` console script keeps private state in
+  `${XDG_STATE_HOME:-$HOME/.local/state}/remote-ssh-mcp`, created with mode
+  `0700` and refused when it is a symbolic link or owned by another user. The
+  source launcher, `python -m remote_ssh_mcp`, and the standalone executable
+  keep their local roots and never fall back to it; the console script inside
+  a `make runtime-venv` environment now also uses the per-user state root.
+- Listed the server in the MCP Registry as
+  `io.github.kogeler/remote-ssh-mcp-server`, run from the PyPI package with
+  `uvx` over stdio.
+- GitHub releases now also carry the wheel and sdist, and `SHA256SUMS.txt`
+  covers all four assets. The release workflow then publishes those exact
+  files to PyPI through trusted publishing with attestations and the registry
+  entry through GitHub OIDC. Each step runs only while its part of the current
+  version is incomplete, and PyPI never receives a file it already has.
+- `make package` now builds a reproducible wheel and sdist, installs the wheel
+  into a fresh locked venv, and completes an MCP stdio handshake through its
+  console script. CI runs it and validates `server.json` with a pinned
+  `mcp-publisher` on every pull request.
+- Moved all workflow logic into tested, standard-library-only `make github-*`
+  targets; every workflow step is now a pinned action or one `make` target.
 - Updated the runtime to `ssh-wrapper==0.2.0`. A cancelled `connect` or
   session check now always ends as a cancellation, even when cleanup of its
   OpenSSH control check or session-environment probe fails, instead of

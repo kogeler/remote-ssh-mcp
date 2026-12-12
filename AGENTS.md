@@ -37,12 +37,21 @@ tree. The SSH runtime library is the exact published
 - `tools/uv/requirements.txt` is the only owner of the hash-pinned uv that
   Make and the container images install.
 - `tools/*standalone*.py` owns native Linux executable build, provenance,
-  validation, and smoke behavior. `tools/checksums.py` owns its release
-  inventory.
+  validation, and smoke behavior. `tools/normalize_dist.py` and
+  `tools/smoke_package.py` own the reproducible wheel and sdist and their
+  installed-package MCP handshake smoke. `tools/checksums.py` owns the release
+  inventory: both executables, the wheel, and the sdist.
+- The `remote-ssh-mcp` console script of an installed distribution
+  (`uvx remote-ssh-mcp`) enters `cli.installed_main`; `python -m
+  remote_ssh_mcp` and the standalone executable enter `cli.main`.
 - `.github/scripts/` owns exact dependency and license audits,
-  changelog-to-PR rendering, and release-version policy. `.github/workflows/`
-  contains the active CI, documentation Pages, PR metadata, and release
-  workflows for this repository.
+  changelog-to-PR rendering, release-version policy, the GitHub API client and
+  every workflow decision (`github_api.py`, `github_workflows.py`), and the MCP
+  Registry entry with its pinned publisher (`mcp_registry.py`).
+  `make/github.mk` exposes the decisions as `make github-*` targets.
+  `.github/workflows/` contains the active CI, documentation Pages, PR
+  metadata, and release workflows; they only run pinned actions and `make`
+  targets.
 - `doc/maintenance/` records the implemented CI, dependency, development,
   compatibility, security, and release contracts.
 
@@ -82,7 +91,9 @@ tree. The SSH runtime library is the exact published
 - Keep all documentation and client examples synchronized with public schemas.
 - Runtime and tests install `ssh-wrapper` from PyPI through `uv.lock`; never
   add an alternate source path or editable dependency install. Every
-  environment uses `uv sync --locked` with third-party wheels only.
+  environment this repository creates uses `uv sync --locked` with
+  third-party wheels only. The published package's installer (`uvx`) resolves
+  only its bounded `project.dependencies`.
 - Dependabot uses the native `uv` ecosystem for the whole graph, including
   transitive packages, with at most one open version update per ecosystem and
   one grouped security update. Never let a gate fail a dependency update for
@@ -93,24 +104,43 @@ tree. The SSH runtime library is the exact published
 - The prepared runtime is bound to both `uv.lock` and `.version`.
   Never replace this with a hard-coded Remote SSH MCP version in the launcher
   or Makefile.
-- An implicit runtime root is only the marked project whose
-  `.venvs/<machine-user-key>/` directory for this machine and user owns the
-  active venv, and its `.version` must match the active package. Never derive
-  the local boundary from `site-packages` or cwd.
-- Every external workflow action is pinned to one full commit SHA. Default
-  workflow permission is read-only; write permission belongs only to the
-  smallest trusted job that requires it.
+- The entry point selects the local root, and no mode falls back to another.
+  The checkout entry (`cli.main` without a root) accepts only the marked
+  project whose `.venvs/<machine-user-key>/` directory for this machine and
+  user owns the active venv, and its `.version` must match the active
+  package. The standalone and explicit-root entries pass their root. The
+  installed console script (`cli.installed_main`) uses only
+  `${XDG_STATE_HOME:-$HOME/.local/state}/remote-ssh-mcp` from absolute values,
+  created `0700` and accepted only as a real directory owned by the current
+  user. Never derive a root from `site-packages` or cwd.
+- Workflows are triggers: every step is an external action pinned to one full
+  commit SHA or one `make` target, and every decision is tested,
+  standard-library-only Python under `.github/scripts/` behind a
+  `make github-*` target. Only a step that calls the GitHub API receives the
+  job token, as `GITHUB_TOKEN`, and the scripts refuse every repository except
+  `kogeler/remote-ssh-mcp-server`. Default workflow permission is read-only;
+  write permission and `id-token: write` belong only to the smallest trusted
+  job that requires them.
 - No workflow uses `pull_request_target`. The PR metadata workflow runs on
   `pull_request` and writes only for branches of this repository, so its
   `pull-requests: write` token never reaches fork code and a fork's body
-  stays unchanged. It builds one marker-delimited body section from the exact
-  head's bounded `CHANGELOG.md`, rechecks update races, and is the only job
-  with `pull-requests: write`. A populated `## Unreleased` section is rendered
-  without requiring a version change.
-- Release automation decides from exact external publication state. A complete
-  release for the current version is checked against its immutable tagged
-  source and skips reusable release CI and publication even after `main` and
-  `Unreleased` advance.
+  stays unchanged. Through `make github-pr-body` it builds one
+  marker-delimited body section from the exact head's bounded `CHANGELOG.md`,
+  rechecks update races, and is the only job with `pull-requests: write`. A
+  populated `## Unreleased` section is rendered without requiring a version
+  change.
+- Release automation decides from the exact external publication state of
+  the current `.version` only: its GitHub release and tag, its PyPI files, and
+  its MCP Registry entry. A complete release for the current version is
+  checked against its immutable tagged source and skips reusable release CI
+  and GitHub publication even after `main` and `Unreleased` advance. The
+  release contains exactly both executables, the wheel, the sdist, and
+  `SHA256SUMS.txt` under the plain version tag. PyPI project `remote-ssh-mcp`
+  receives only that release's checksum-verified wheel and sdist, through
+  trusted publishing from `release.yml` in the `pypi` environment by a job
+  that runs no repository code, and never a file it already has. The MCP
+  Registry entry `io.github.kogeler/remote-ssh-mcp-server` follows PyPI with
+  GitHub OIDC. Every step is idempotent and completed by a re-run.
 - Documentation is rendered with the dedicated locked `docs` group. After
   that environment is prepared, rendering and audit make no network requests;
   Pages deploys only from a trusted `main` push.
@@ -131,6 +161,9 @@ make runtime-venv
 make format
 make check
 ```
+
+`make ci` adds the strict vulnerability audit and `make mcp-registry-validate`,
+which asks the MCP Registry to validate the generated `server.json`.
 
 After changing a requirement in `pyproject.toml`, run `make lock` and review
 the `uv.lock` diff. Use `make refresh-dependencies` only for an intentional
