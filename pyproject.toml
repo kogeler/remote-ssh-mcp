@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remote-ssh-mcp"
-version = "0.4.1"
+version = "1.0.0"
 description = "Bounded remote-machine tools for MCP clients over keyed OpenSSH sessions"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
