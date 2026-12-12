@@ -51,7 +51,9 @@ creation and last-use times, and the number of active commands and transfers.
 `disconnect` needs only `session_id`, so any caller can close any session,
 including one that is still authenticating or has lost its master; its result
 reports the final `closed` state. Closing an unknown or already closed ID
-returns `session_not_found`.
+returns `session_not_found`. If the session's private SSH runtime directory
+cannot be removed, `disconnect` returns `connection_close_failed`; the session
+is still closed and forgotten, so its server can be connected again.
 
 Authentication prompts are serialized: one session authenticates at a time, so
 each PIN dialog or hardware-key touch belongs to exactly one pending `connect`.
@@ -122,7 +124,7 @@ Public errors use stable identifiers such as:
 - `session_not_found`, `invalid_session_key`, `session_not_ready`,
   `session_closing`, `session_closed`
 - `already_connected`, `session_limit_reached`, `server_closing`
-- `connection_start_failed`, `connection_lost`
+- `connection_start_failed`, `connection_lost`, `connection_close_failed`
 - `invalid_arguments`, `invalid_command`, `invalid_local_path`, `invalid_remote_type`
 - `local_path_exists`, `remote_path_exists`, `remote_path_not_found`
 - `sudo_unavailable`, `sudo_password_required`, `sudo_not_allowed`

@@ -5,6 +5,21 @@ SSH transport library have their own changelog.
 
 ## Unreleased
 
+## 0.4.1 - 2026-12-12
+
+### Changed
+
+- Updated the runtime to `ssh-wrapper==0.2.0`. A cancelled `connect` or
+  session check now always ends as a cancellation, even when cleanup of its
+  OpenSSH control check or session-environment probe fails, instead of
+  surfacing that cleanup error or marking a healthy session `lost`. Closing a
+  master while its startup is still finishing now cancels that startup
+  immediately.
+- When the private SSH runtime directory cannot be removed, `disconnect` now
+  returns the path-free `connection_close_failed` error instead of
+  `internal_error`. The session still ends closed, and its server can be
+  connected again.
+
 ## 0.4.0 - 2026-12-12
 
 ### Changed

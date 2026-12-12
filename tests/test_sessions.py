@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import re
+import shutil
 import sys
 from collections.abc import Callable
 from dataclasses import replace
@@ -441,6 +443,38 @@ async def test_lost_session_stays_listed_until_explicit_disconnect(
 
     await manager.disconnect(session.session_id)
     assert await manager.list_sessions() == []
+    await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_disconnect_reports_a_path_free_runtime_cleanup_failure(
+    fake_starts: FakeStarts,
+    manager_factory: Callable[..., SessionManager],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    manager = manager_factory()
+    session, _key = await manager.connect(alias("web1"))
+    runtime = tmp_path / "private-runtime"
+    runtime.mkdir(mode=0o700)
+    session.master.runtime_dir = runtime
+    remove_tree = shutil.rmtree
+
+    def refuse_runtime(path: str | Path, *args: object, **kwargs: object) -> None:
+        if Path(path) == runtime:
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        remove_tree(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(shutil, "rmtree", refuse_runtime)
+
+    with pytest.raises(RemoteMCPError) as failed:
+        await manager.disconnect(session.session_id)
+
+    assert failed.value.code == "connection_close_failed"
+    assert str(tmp_path) not in str(failed.value.to_dict())
+    assert session.master.state is ConnectionState.CLOSED
+    assert await manager.list_sessions() == []
+    await manager.connect(alias("web1"))
     await manager.close()
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remote-ssh-mcp"
-version = "0.4.0"
+version = "0.4.1"
 description = "Bounded remote-machine tools for MCP clients over keyed OpenSSH sessions"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
@@ -14,7 +14,7 @@ license-files = ["LICENSE"]
 dependencies = [
     "mcp>=2.3,<3",
     "pydantic>=2.14.4,<3",
-    "ssh-wrapper>=0.1.1,<0.2",
+    "ssh-wrapper>=0.2.0,<0.3",
 ]
 
 [project.scripts]
