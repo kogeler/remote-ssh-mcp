@@ -13,8 +13,8 @@ Every input model is strict and rejects unknown fields. Responses contain an
 | `stat` | Inspect one remote path. |
 | `list_directory` | List bounded machine-readable directory metadata. |
 | `read_file_range` | Read a bounded byte range from a regular file. |
-| `download_start` | Start a verified background download. |
-| `upload_start` | Start a verified background upload without sudo. |
+| `download_start` | Start a verified background download to a new local file. |
+| `upload_start` | Start a verified background upload to a new remote file without sudo. |
 | `transfer_status` | Poll one operation by ID. |
 | `transfer_cancel` | Cancel a transfer and retain its resumable partial. |
 | `transfer_list` | List retained transfer operations. |
@@ -76,7 +76,9 @@ Results separate stdout and stderr and include exit code, duration, timeout,
 captured bytes, total bytes, and truncation state. UTF-8 data is returned as
 text; other bytes are base64 encoded. Capture is limited by
 `--max-output-bytes`. Set `spool_output=true` only when complete streams must be
-written under the local root's private internal directory.
+written to new files in the server's private internal directory. Each stream's
+`spool_path` is then an absolute local path that the client reads with its own
+tools; transfers cannot read it.
 
 `sudo_exec` always starts sudo with non-interactive and timestamp-invalidation
 semantics: `sudo -n -k`. It succeeds only when sudoers allows the Bash command
@@ -102,14 +104,49 @@ Large file bytes do not pass through MCP messages:
 3. Poll `transfer_status` until `completed`, `failed`, or `cancelled`.
 4. Cancel only when the active copy must stop.
 
+Transfers read any existing file and write only files that do not exist yet:
+
+- `local_path` must be absolute. Relative paths, `..` components, and paths
+  that are, or resolve into, the server's private `.remote-ssh-mcp/` directory
+  fail with `invalid_local_path`. Home-directory shortcuts such as `~` are not
+  expanded.
+- `upload_start` reads any existing local regular file the server's user can
+  read, following symbolic links. `download_start` reads any remote regular
+  file.
+- `download_start` creates a new local file. Its parent directory must already
+  exist; the final name must not exist at all, so even a dangling symbolic link
+  fails with `local_path_exists`. `upload_start` creates a new remote file; an
+  existing remote file or symbolic link fails with `remote_path_exists`.
+- No transfer overwrites or replaces a file, and there is no `overwrite`
+  argument. Because input models reject unknown fields, a call that still
+  sends `overwrite` fails with `invalid_arguments`.
+
+To replace a file, transfer to a new path and then move it to its final place
+in a separate, deliberate step: on the remote side with `exec`, for example
+`mv`, and locally with the client's own tools.
+
+```json
+{"session_id":"…","session_key":"…","remote_path":"/var/log/app.log","local_path":"/home/me/incoming/app.log.new"}
+```
+
 Rsync runs in the background over the existing SSH master. Deterministic
 partial names allow the same source/destination pair to resume. The source and
-partial are compared with SHA-256 before final publication. Downloads publish
-atomically inside the local root; uploads publish through a same-directory
-remote rename or link. Existing final paths require `overwrite=true`.
-If a no-overwrite upload destination appears after the initial check, the
-atomic link fails, its now-useless remote partial is removed, and the operation
-reports `remote_path_exists` only after that cleanup finishes.
+partial are compared with SHA-256 before final publication.
+
+A download's partial lives in the server's private directory. Publication
+hard-links the verified partial to the destination, which never replaces an
+existing name. When the destination is on another filesystem, the verified
+partial is copied into a new exclusive temporary file in the destination
+directory, hashed again against the remote SHA-256, synced, and linked to the
+destination; the temporary file is always removed. Free space is checked on the
+destination filesystem too when it differs from the partials filesystem.
+
+An upload's partial lives next to the remote destination and is linked to the
+final name after verification. If either destination appears after the
+transfer started, publication fails, the now-useless partial is removed, and
+the operation reports `local_path_exists` or `remote_path_exists` only after
+that cleanup finishes. Transfer results report the caller's normalized
+absolute `local_path`, never a resolved symbolic-link target.
 
 Transfers are single-file operations. They never use sudo. Active concurrency
 is limited per session by `--max-transfers`. Each active destination is
@@ -126,10 +163,11 @@ Public errors use stable identifiers such as:
 - `already_connected`, `session_limit_reached`, `server_closing`
 - `connection_start_failed`, `connection_lost`, `connection_close_failed`
 - `invalid_arguments`, `invalid_command`, `invalid_local_path`, `invalid_remote_type`
-- `local_path_exists`, `remote_path_exists`, `remote_path_not_found`
+- `local_path_exists`, `remote_path_exists`, `remote_path_not_found`,
+  `insufficient_local_space`
 - `sudo_unavailable`, `sudo_password_required`, `sudo_not_allowed`
 - `transfer_not_found`, `transfer_conflict`, `transfer_limit_reached`,
-  `transfer_failed`, `verification_failed`
+  `transfer_failed`, `transfer_publish_failed`, `verification_failed`
 
 Human-readable messages provide context, but automation should use the error
 identifier rather than localized OpenSSH, rsync, or sudo text.

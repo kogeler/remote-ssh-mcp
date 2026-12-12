@@ -15,8 +15,8 @@ Each GitHub Release contains `remote-ssh-mcp-linux-amd64` and
 runners, plus `SHA256SUMS.txt`. Download all three files, run `sha256sum
 --check --ignore-missing SHA256SUMS.txt`, and install only the binary matching
 the local architecture on a compatible Linux system. Keep it in a dedicated
-writable directory: that directory is the standalone server's local file
-boundary and owns its private `.remote-ssh-mcp/` state. The binary still
+writable directory: that directory is the standalone server's local root and
+owns its private `.remote-ssh-mcp/` state. The binary still
 invokes the host's OpenSSH and rsync programs; it does not bundle or replace
 them.
 
@@ -60,9 +60,9 @@ Python isolated mode.
 
 For a source checkout, the active virtual environment must live in this
 machine's `.venvs/<machine-user-key>/` directory of the project, and the project
-must contain its launcher, version, and runtime-lock files. The server uses that verified venv owner as the local file
-boundary. It refuses a global Python environment or a venv detached from the
-project instead of deriving a boundary from the installed package under
+must contain its launcher, version, and runtime-lock files. The server uses that verified venv owner as the local root
+for its private state. It refuses a global Python environment or a venv detached from the
+project instead of deriving a root from the installed package under
 `site-packages`. It also rejects a project `.version` that does not match the
 active MCP package.
 
@@ -146,12 +146,16 @@ defaults. If you deliberately raise an individual command timeout above that
 value, raise the client's tool deadline as well or the client will cancel the
 call first.
 
-Local upload, download, and spool paths are relative to the selected local
-root, not the caller's current working directory. That root is the source
-project for the launcher and the executable's directory for a standalone
-binary. See [MCP tools](tools.md) for the
-complete operation contract and [Security](security.md) before granting write
-or sudo approval.
+Local upload and download paths must be absolute; the caller's current working
+directory is never used. Uploads read any existing local file, and downloads
+only create a new file in an existing directory. Neither transfer overwrites an
+existing local or remote file and there is no overwrite option: save to a new
+path, then move the file into place in a separate step. Only the server's
+private `.remote-ssh-mcp/` directory in its local root is off-limits; that root
+is the source project for the launcher and the executable's directory for a
+standalone binary. Spooled output is written there and returned as an absolute
+path. See [MCP tools](tools.md) for the complete operation contract and
+[Security](security.md) before granting write or sudo approval.
 
 ## Troubleshooting
 
@@ -177,3 +181,8 @@ or sudo approval.
 - After a failed transfer, inspect the structured error and bounded stderr
   tail, fix permissions or free space, and start the same source/destination
   pair to resume its deterministic partial.
+- `local_path_exists` or `remote_path_exists`: transfers never replace a file.
+  Choose a new destination path, then move the file into place yourself.
+- `invalid_local_path`: pass an absolute path without `..` components that is
+  outside the server's private `.remote-ssh-mcp/` directory; a download also
+  needs an existing, writable parent directory.

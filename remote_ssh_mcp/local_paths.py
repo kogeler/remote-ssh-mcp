@@ -1,4 +1,4 @@
-"""Contain every model-selected local path below the server's local root."""
+"""Validate model-selected absolute local paths and own private server state."""
 
 from __future__ import annotations
 
@@ -13,6 +13,14 @@ INTERNAL_DIRECTORY = ".remote-ssh-mcp"
 
 
 class LocalPathPolicy:
+    """Accept absolute local paths outside the server's private directory.
+
+    The local root only hosts ``.remote-ssh-mcp/``. A model-selected path may
+    name any file the current local user can access, but it can neither read
+    nor create anything inside that private directory, and a destination is
+    accepted only while its final component does not exist.
+    """
+
     def __init__(self, repository: Path) -> None:
         self.repository = repository.resolve(strict=True)
         if not self.repository.is_dir():
@@ -48,79 +56,99 @@ class LocalPathPolicy:
             )
         os.chmod(path, 0o700, follow_symlinks=False)
 
-    def _relative(self, value: str) -> Path:
+    @staticmethod
+    def _absolute(value: str) -> Path:
         if not isinstance(value, str) or not value or "\x00" in value:
             raise RemoteMCPError(
-                "invalid_local_path", "local path must be a non-empty string"
+                "invalid_local_path",
+                "local path must be a non-empty string without NUL bytes",
             )
         path = Path(value)
-        if path.is_absolute():
+        if not path.is_absolute():
             raise RemoteMCPError(
-                "invalid_local_path", "absolute local paths are not allowed"
+                "invalid_local_path",
+                "local path must be absolute; relative paths are not allowed",
             )
         if ".." in path.parts:
             raise RemoteMCPError(
-                "invalid_local_path", "local path traversal is not allowed"
+                "invalid_local_path", "local path cannot contain '..' components"
             )
-        normalized = Path(*[part for part in path.parts if part not in ("", ".")])
-        if not normalized.parts:
-            raise RemoteMCPError(
-                "invalid_local_path", "local path cannot resolve to the repository"
-            )
-        if normalized.parts[0] == INTERNAL_DIRECTORY:
-            raise RemoteMCPError(
-                "invalid_local_path", "the internal tool directory is protected"
-            )
-        return normalized
-
-    def _contained(self, path: Path) -> Path:
-        try:
-            path.relative_to(self.repository)
-        except ValueError as error:
-            raise RemoteMCPError(
-                "invalid_local_path", "local path escapes the server's local root"
-            ) from error
         return path
 
+    def _is_internal(self, path: Path) -> bool:
+        return path == self.internal_root or path.is_relative_to(self.internal_root)
+
+    def _reject_internal(self, *paths: Path) -> None:
+        if any(self._is_internal(path) for path in paths):
+            raise RemoteMCPError(
+                "invalid_local_path",
+                "the server's private internal directory is protected",
+            )
+
+    def public_path(self, value: str) -> str:
+        """Return the normalized absolute form of a validated caller path."""
+        return str(self._absolute(value))
+
     def resolve_existing(self, value: str, *, require_file: bool = False) -> Path:
-        relative = self._relative(value)
+        """Resolve an existing local source, following symbolic links."""
+        path = self._absolute(value)
+        self._reject_internal(path)
         try:
-            resolved = (self.repository / relative).resolve(strict=True)
+            resolved = path.resolve(strict=True)
         except (OSError, RuntimeError) as error:
             raise RemoteMCPError(
                 "invalid_local_path",
-                f"local path does not exist or cannot be resolved: {value}",
+                f"local path does not exist or cannot be resolved: {path}",
             ) from error
-        self._contained(resolved)
+        self._reject_internal(resolved)
         if require_file and not resolved.is_file():
             raise RemoteMCPError(
                 "invalid_local_path", "local path is not a regular file"
             )
         return resolved
 
-    def resolve_destination(self, value: str, *, overwrite: bool = False) -> Path:
-        relative = self._relative(value)
-        candidate = self.repository / relative
+    def resolve_destination(self, value: str) -> Path:
+        """Resolve a new local file below an existing directory.
+
+        The parent is resolved, the final component is never followed, and any
+        existing final component, including a dangling symbolic link, is
+        refused because no tool may replace a local file.
+        """
+        path = self._absolute(value)
+        if os.path.basename(value) in {"", "."}:
+            raise RemoteMCPError(
+                "invalid_local_path", "local destination must name a file"
+            )
+        self._reject_internal(path)
         try:
-            parent = candidate.parent.resolve(strict=True)
+            parent = path.parent.resolve(strict=True)
         except (OSError, RuntimeError) as error:
             raise RemoteMCPError(
                 "invalid_local_path", "local destination parent does not exist"
             ) from error
-        self._contained(parent)
-        destination = parent / candidate.name
-
-        if destination.is_symlink():
+        destination = parent / path.name
+        self._reject_internal(parent, destination)
+        if not parent.is_dir():
             raise RemoteMCPError(
-                "invalid_local_path", "a local destination cannot be a symbolic link"
+                "invalid_local_path", "local destination parent is not a directory"
             )
-        if destination.exists() and not overwrite:
+        try:
+            destination.lstat()
+        except FileNotFoundError:
+            pass
+        except OSError as error:
             raise RemoteMCPError(
-                "local_path_exists", "local destination already exists", {"path": value}
+                "invalid_local_path", "local destination cannot be inspected"
+            ) from error
+        else:
+            raise RemoteMCPError(
+                "local_path_exists",
+                "local destination already exists; choose a new path",
+                {"path": str(path)},
             )
-        if destination.exists() and destination.is_dir():
+        if not os.access(parent, os.W_OK | os.X_OK):
             raise RemoteMCPError(
-                "invalid_local_path", "local destination is an existing directory"
+                "invalid_local_path", "local destination directory is not writable"
             )
         return destination
 
@@ -129,15 +157,9 @@ class LocalPathPolicy:
             raise ValueError(f"unsupported internal path category: {category}")
         if not token or any(character not in "0123456789abcdef" for character in token):
             raise ValueError("internal path token must be lowercase hexadecimal")
-        path = self.internal_root / category / f"{token}{suffix}"
-        return self._contained(path)
+        return self.internal_root / category / f"{token}{suffix}"
 
     def new_spool_path(self, stream_name: str) -> Path:
         if stream_name not in {"stdout", "stderr"}:
             raise ValueError("unsupported stream name")
         return self.internal_path("spool", secrets.token_hex(16), f".{stream_name}")
-
-    def display(self, path: Path) -> str:
-        return str(
-            self._contained(path.resolve(strict=False)).relative_to(self.repository)
-        )

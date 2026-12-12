@@ -176,6 +176,8 @@ async def test_sudo_spool_does_not_contain_internal_marker(
     result = await sudo.execute("head -c 70000 /dev/zero >&2", spool_output=True)
 
     assert result.stderr.spool_path is not None
-    spool = sudo.runner.paths.repository / result.stderr.spool_path
+    spool = Path(result.stderr.spool_path)
+    assert spool.is_absolute()
+    assert spool.parent == sudo.runner.paths.internal_root / "spool"
     assert spool.read_bytes() == b"\x00" * 70000
     assert result.stderr.total_bytes == 70000

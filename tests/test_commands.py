@@ -110,7 +110,10 @@ async def test_output_is_truncated_and_optionally_spooled(
     assert len(result.stdout.raw) == runner.config.max_output_bytes
     assert result.stdout.total_bytes == runner.config.max_output_bytes + 1000
     assert result.stdout.spool_path is not None
-    spool = paths.repository / result.stdout.spool_path
+    spool = Path(result.stdout.spool_path)
+    assert spool.is_absolute()
+    assert spool.parent == paths.internal_root / "spool"
+    assert result.stdout.to_dict()["spool_path"] == str(spool)
     assert spool.stat().st_size == result.stdout.total_bytes
     assert spool.stat().st_mode & 0o777 == 0o600
 

@@ -65,26 +65,36 @@ SERVER_INSTRUCTIONS = (
     "This server starts with no SSH sessions. Call connect deliberately with either "
     "one ssh_alias or one host/user pair with an optional port; the call may open "
     "the normal system SSH authentication UI. Never request or pass a password, PIN, "
-    "private key, sudo secret, SSH option, or absolute local path. Each connect "
-    "opens an independent session with its own OpenSSH master and returns a public "
-    "session_id plus a secret session_key exactly once; no tool returns that key "
-    "again. Pass both values to every remote operation, keep the key in your own "
-    "context, and never reveal it to another agent unless deliberately delegating "
-    "that session. At most one session may own a remote server, identified by its "
-    "effective OpenSSH HostName and Port; another connect to it fails with "
-    "already_connected. session_list shows every session without keys to every "
-    "caller. disconnect needs only session_id and can close any session, so close "
-    "only your own sessions or sessions the user asked you to close; if you lose a "
-    "key, disconnect that session and connect again. There is no automatic "
-    "reconnect after connection_lost; only another explicit connect may "
-    "authenticate. exec, sudo_exec, uploads, downloads, cancellation, disconnect, "
-    "and overwrite operations can change state and require deliberate approval. "
-    "Local paths are relative to the server's local root shared by all sessions. "
-    "Commands are isolated non-PTY shells; cwd and environment changes do not "
-    "persist. Output is bounded and may be truncated or explicitly spooled. Large "
-    "files use background rsync: start a transfer, poll transfer_status, and cancel "
-    "only when required. sudo_exec succeeds only for NOPASSWD policy because it "
-    "always uses sudo -n -k."
+    "private key, sudo secret, or SSH option. Each connect opens an independent "
+    "session with its own OpenSSH master and returns a public session_id plus a "
+    "secret session_key exactly once; no tool returns that key again. Pass both "
+    "values to every remote operation, keep the key in your own context, and never "
+    "reveal it to another agent unless deliberately delegating that session. At "
+    "most one session may own a remote server, identified by its effective OpenSSH "
+    "HostName and Port; another connect to it fails with already_connected. "
+    "session_list shows every session without keys to every caller. disconnect "
+    "needs only session_id and can close any session, so close only your own "
+    "sessions or sessions the user asked you to close; if you lose a key, "
+    "disconnect that session and connect again. There is no automatic reconnect "
+    "after connection_lost; only another explicit connect may authenticate. exec, "
+    "sudo_exec, uploads, downloads, cancellation, and disconnect can change state "
+    "and require deliberate approval. Commands are isolated non-PTY shells; cwd and "
+    "environment changes do not persist. Output is bounded and may be truncated or "
+    "explicitly spooled; a spool_path is an absolute local file that you read with "
+    "your own tools. Large files use background rsync: start a transfer, poll "
+    "transfer_status, and cancel only when required. Every local path must be "
+    "absolute, and transfers never read from or write into the server's private "
+    ".remote-ssh-mcp directory. Transfers read any existing file: upload_start "
+    "reads any existing local regular file, and download_start reads any remote "
+    "regular file. Every transfer write creates only a file that does not exist "
+    "yet: download_start creates a new local file in an existing directory, and "
+    "upload_start creates a new remote file. Neither transfer overwrites or "
+    "replaces a file and there is no overwrite option; an existing destination "
+    "fails with local_path_exists or remote_path_exists. Always save to a new "
+    "path, then move the file to its final place in a separate deliberate step: "
+    "remotely with exec, for example mv, and locally with your own tools. Never "
+    "try to overwrite a file in place; the server rejects it. sudo_exec succeeds "
+    "only for NOPASSWD policy because it always uses sudo -n -k."
 )
 
 
@@ -317,7 +327,6 @@ async def _download_start(
     value = await services.transfers.start_download(
         request.remote_path,
         request.local_path,
-        overwrite=request.overwrite,
     )
     return TransferResponse(ok=True, result=app.public_transfer(session, value))
 
@@ -330,7 +339,6 @@ async def _upload_start(
     value = await services.transfers.start_upload(
         request.local_path,
         request.remote_path,
-        overwrite=request.overwrite,
     )
     return TransferResponse(ok=True, result=app.public_transfer(session, value))
 
@@ -435,7 +443,8 @@ TOOL_DEFINITIONS = (
     ),
     ToolDefinition(
         "download_start",
-        "Start a verified background rsync download into the server's local root.",
+        "Start a verified background rsync download of one remote regular file to "
+        "a new absolute local path that must not exist; never overwrites a file.",
         DownloadStartInput,
         TransferResponse,
         MUTATING,
@@ -443,7 +452,9 @@ TOOL_DEFINITIONS = (
     ),
     ToolDefinition(
         "upload_start",
-        "Start a verified background rsync upload without sudo.",
+        "Start a verified background rsync upload without sudo of one existing "
+        "absolute local file to a new remote path that must not exist; never "
+        "overwrites a file.",
         UploadStartInput,
         TransferResponse,
         MUTATING,
