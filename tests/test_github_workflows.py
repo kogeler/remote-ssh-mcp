@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -201,7 +202,12 @@ class Endpoints:
     def __call__(self, request: Any) -> Any:
         self.urls.append(request.url)
         assert "Authorization" not in request.headers
-        answer = self.pypi if "pypi.org" in request.url else self.registry
+        host = urlsplit(request.url).hostname
+        if host == "pypi.org":
+            answer = self.pypi
+        else:
+            assert host == "registry.modelcontextprotocol.io", host
+            answer = self.registry
         if isinstance(answer, int):
             return github_api.Response(answer, {}, b"{}")
         return github_api.Response(200, {}, json.dumps(answer).encode())
