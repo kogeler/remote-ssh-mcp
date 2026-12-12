@@ -30,7 +30,40 @@ LocalPath = Annotated[
         min_length=1,
         max_length=16_384,
         pattern=r"^[^\x00]+$",
-        description="Path relative to the server's local root",
+        description=(
+            "Absolute local path. Relative paths, '..' components, and the "
+            "server's private .remote-ssh-mcp directory are rejected."
+        ),
+    ),
+]
+LocalSourcePath = Annotated[
+    LocalPath,
+    Field(
+        description=(
+            "Absolute path of an existing local regular file to read; symbolic "
+            "links are followed. Relative paths, '..' components, and the "
+            "server's private .remote-ssh-mcp directory are rejected."
+        )
+    ),
+]
+LocalDestinationPath = Annotated[
+    LocalPath,
+    Field(
+        description=(
+            "Absolute path of a new local file in an existing directory. It must "
+            "not exist yet and is never overwritten; save to a new path and move "
+            "the file afterwards. Relative paths, '..' components, and the "
+            "server's private .remote-ssh-mcp directory are rejected."
+        )
+    ),
+]
+RemoteDestinationPath = Annotated[
+    RemotePath,
+    Field(
+        description=(
+            "Path of a new remote file. It must not exist yet and is never "
+            "overwritten; upload to a new path and move the file afterwards."
+        )
     ),
 ]
 OperationId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -173,14 +206,12 @@ class ReadFileRangeInput(SessionInput):
 
 class DownloadStartInput(SessionInput):
     remote_path: RemotePath
-    local_path: LocalPath
-    overwrite: bool = False
+    local_path: LocalDestinationPath
 
 
 class UploadStartInput(SessionInput):
-    local_path: LocalPath
-    remote_path: RemotePath
-    overwrite: bool = False
+    local_path: LocalSourcePath
+    remote_path: RemoteDestinationPath
 
 
 class TransferIdInput(SessionInput):
@@ -268,7 +299,6 @@ class TransferData(StrictModel):
     state: str
     local_path: str
     remote_path: str
-    overwrite: bool
     created_at: str
     started_at: str | None
     finished_at: str | None

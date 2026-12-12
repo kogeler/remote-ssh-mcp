@@ -1,5 +1,7 @@
 # Remote SSH MCP
 
+<!-- mcp-name: io.github.kogeler/remote-ssh-mcp-server -->
+
 **Give AI coding agents reliable remote-machine access without handing them a
 raw terminal.**
 
@@ -32,8 +34,10 @@ terminal noise or file contents through the model context.
 
 - Linux on the local and remote machines
 - OpenSSH and rsync on both machines, plus the standard `false` utility locally
-- CPython 3.13 or 3.14 with `venv`, Bash, and GNU Make when installing from
-  source; the standalone Linux executable bundles its Python runtime
+- [uv](https://docs.astral.sh/uv/) and CPython 3.13 or 3.14 for the published
+  package; CPython 3.13 or 3.14 with `venv`, Bash, and GNU Make when
+  installing from source; the standalone Linux executable bundles its Python
+  runtime
 - access to PyPI for the published
   [`ssh-wrapper`](https://pypi.org/project/ssh-wrapper/) wheel and the other
   packages pinned in `uv.lock` when preparing a source environment
@@ -41,12 +45,51 @@ terminal noise or file contents through the model context.
 
 ## Quick Start
 
+The package is published on PyPI as
+[`remote-ssh-mcp`](https://pypi.org/project/remote-ssh-mcp/) and runs with
+`uvx`:
+
+```bash
+uvx remote-ssh-mcp --help
+```
+
+Register it with your MCP client as a stdio server, for example in Claude
+Code:
+
+```bash
+claude mcp add --transport stdio --scope local remote_machine -- \
+  uvx remote-ssh-mcp
+```
+
+or in an `mcpServers` configuration such as a project `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "remote_machine": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["remote-ssh-mcp"]
+    }
+  }
+}
+```
+
+Append `@<version>` to `remote-ssh-mcp` to pin a release. The installed
+package keeps its private runtime state in
+`${XDG_STATE_HOME:-$HOME/.local/state}/remote-ssh-mcp`, which it creates with
+mode `0700` and refuses when it is a symbolic link or owned by another user.
+uvx resolves the package's bounded requirements when it installs; the source
+checkout and the standalone executable use the exact versions in `uv.lock`.
+The server is also listed in the MCP Registry as
+`io.github.kogeler/remote-ssh-mcp-server`.
+
 GitHub Releases provide `remote-ssh-mcp-linux-amd64` and
 `remote-ssh-mcp-linux-arm64` executables built and smoke-tested natively on
-Ubuntu 26.04 runners, plus `SHA256SUMS.txt`. Download the matching binary and
-checksum file, verify it, make it executable, and place it in a dedicated
-writable directory on `PATH`. Relative uploads, downloads, and private runtime
-state are contained by that executable's directory.
+Ubuntu 26.04 runners, the same wheel and sdist as PyPI, plus
+`SHA256SUMS.txt`. Download the matching binary and checksum file, verify it,
+make it executable, and place it in a dedicated writable directory on `PATH`;
+that directory holds the executable's private runtime state.
 
 To run from a source checkout instead:
 

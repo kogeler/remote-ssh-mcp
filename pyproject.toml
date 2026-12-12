@@ -4,21 +4,43 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remote-ssh-mcp"
-version = "0.4.0"
+version = "1.0.0"
 description = "Bounded remote-machine tools for MCP clients over keyed OpenSSH sessions"
 readme = "README.md"
 requires-python = ">=3.13,<3.15"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "kogeler" }]
+keywords = ["mcp", "model-context-protocol", "ssh", "openssh", "rsync", "agents"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Systems Administration",
+]
 # Bounded runtime requirements; uv.lock pins and hashes the exact published graph.
 dependencies = [
     "mcp>=2.3,<3",
     "pydantic>=2.14.4,<3",
-    "ssh-wrapper>=0.1.1,<0.2",
+    "ssh-wrapper>=0.2.0,<0.3",
 ]
 
+[project.urls]
+Homepage = "https://github.com/kogeler/remote-ssh-mcp-server"
+Documentation = "https://kogeler.github.io/remote-ssh-mcp-server/"
+Repository = "https://github.com/kogeler/remote-ssh-mcp-server"
+Changelog = "https://github.com/kogeler/remote-ssh-mcp-server/blob/main/CHANGELOG.md"
+Issues = "https://github.com/kogeler/remote-ssh-mcp-server/issues"
+
+# The console script is the installed (pip, pipx, uvx) mode; the checkout
+# launcher runs `python -I -m remote_ssh_mcp` instead.
 [project.scripts]
-remote-ssh-mcp = "remote_ssh_mcp.cli:main"
+remote-ssh-mcp = "remote_ssh_mcp.cli:installed_main"
 
 # Every Make environment selects exactly one group from the same universal lock.
 [dependency-groups]

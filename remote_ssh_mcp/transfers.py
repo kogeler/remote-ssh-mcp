@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
 import hashlib
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
+import stat
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -73,8 +78,11 @@ def _remote_destination(value: str) -> str:
     return path
 
 
-class _HashCancelled(Exception):
-    pass
+class _TransferCancelled(Exception):
+    """Blocking file work observed the operation's cancellation event."""
+
+
+COPY_CHUNK_BYTES = 1024 * 1024
 
 
 def _sha256_file(path: Path, cancel_event: threading.Event) -> str:
@@ -82,12 +90,86 @@ def _sha256_file(path: Path, cancel_event: threading.Event) -> str:
     with path.open("rb") as source:
         while True:
             if cancel_event.is_set():
-                raise _HashCancelled
-            chunk = source.read(1024 * 1024)
+                raise _TransferCancelled
+            chunk = source.read(COPY_CHUNK_BYTES)
             if not chunk:
                 break
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _filesystem_id(path: Path) -> int:
+    return path.stat().st_dev
+
+
+def _local_exists_error() -> RemoteMCPError:
+    return RemoteMCPError(
+        "local_path_exists", "local destination already exists; choose a new path"
+    )
+
+
+def _remote_exists_error() -> RemoteMCPError:
+    return RemoteMCPError(
+        "remote_path_exists", "remote destination already exists; choose a new path"
+    )
+
+
+def _publish_failed(error: OSError) -> RemoteMCPError:
+    return RemoteMCPError(
+        "transfer_publish_failed",
+        f"verified download could not be published: {error.strerror}",
+    )
+
+
+def _copy_verified_partial(
+    partial: Path,
+    destination: Path,
+    expected_hash: str,
+    cancel_event: threading.Event,
+) -> None:
+    """Publish a verified partial on another filesystem without replacement.
+
+    The copy goes to a new exclusive temporary file in the destination
+    directory, is hashed while it is written, and only a matching, synced copy
+    is linked to the final name. The temporary name is always removed.
+    """
+    temporary = destination.parent / f".remote-ssh-mcp-{secrets.token_hex(16)}.tmp"
+    created = False
+    try:
+        mode = stat.S_IMODE(partial.stat().st_mode) & 0o777
+        descriptor = os.open(
+            temporary,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+        created = True
+        digest = hashlib.sha256()
+        with os.fdopen(descriptor, "wb") as target, partial.open("rb") as source:
+            while chunk := source.read(COPY_CHUNK_BYTES):
+                if cancel_event.is_set():
+                    raise _TransferCancelled
+                digest.update(chunk)
+                target.write(chunk)
+            target.flush()
+            os.fchmod(target.fileno(), mode)
+            os.fsync(target.fileno())
+        if digest.hexdigest() != expected_hash:
+            raise RemoteMCPError(
+                "verification_failed",
+                "the local copy of the download does not match the remote SHA-256",
+            )
+        if cancel_event.is_set():
+            raise _TransferCancelled
+        try:
+            os.link(temporary, destination)
+        except FileExistsError as error:
+            raise _local_exists_error() from error
+    except OSError as error:
+        raise _publish_failed(error) from error
+    finally:
+        if created:
+            with contextlib.suppress(FileNotFoundError):
+                temporary.unlink()
 
 
 @dataclass(slots=True)
@@ -96,7 +178,6 @@ class TransferOperation:
     direction: TransferDirection
     local_path: str
     remote_path: str
-    overwrite: bool
     state: TransferState = TransferState.PENDING
     created_at: str = field(default_factory=_timestamp)
     started_at: str | None = None
@@ -125,7 +206,6 @@ class TransferOperation:
             "state": self.state.value,
             "local_path": self.local_path,
             "remote_path": self.remote_path,
-            "overwrite": self.overwrite,
             "created_at": self.created_at,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -229,25 +309,22 @@ class TransferManager:
         self,
         remote_path: str,
         local_path: str,
-        *,
-        overwrite: bool = False,
     ) -> dict[str, Any]:
         remote = _remote_path(remote_path)
-        destination = self.paths.resolve_destination(local_path, overwrite=overwrite)
-        display = self.paths.display(destination)
+        destination = self.paths.resolve_destination(local_path)
+        public = self.paths.public_path(local_path)
         await self.master.ensure_ready()
 
         operation = TransferOperation(
             operation_id=secrets_token(),
             direction=TransferDirection.DOWNLOAD,
-            local_path=display,
+            local_path=public,
             remote_path=remote,
-            overwrite=overwrite,
-            _resource_key=f"download\0{display}",
+            _resource_key=f"download\0{destination}",
             _local_absolute=destination,
         )
         token = self._partial_token(
-            "download", self.master.connection.cache_key, remote, display
+            "download", self.master.connection.cache_key, remote, str(destination)
         )
         operation._partial_path = self.paths.internal_path(
             "partials", token, ".download"
@@ -261,25 +338,22 @@ class TransferManager:
         self,
         local_path: str,
         remote_path: str,
-        *,
-        overwrite: bool = False,
     ) -> dict[str, Any]:
         source = self.paths.resolve_existing(local_path, require_file=True)
+        public = self.paths.public_path(local_path)
         remote = _remote_destination(remote_path)
-        display = self.paths.display(source)
         await self.master.ensure_ready()
 
         operation = TransferOperation(
             operation_id=secrets_token(),
             direction=TransferDirection.UPLOAD,
-            local_path=display,
+            local_path=public,
             remote_path=remote,
-            overwrite=overwrite,
             _resource_key=f"upload\0{self.master.connection.cache_key}\0{remote}",
             _local_absolute=source,
         )
         token = self._partial_token(
-            "upload", self.master.connection.cache_key, display, remote
+            "upload", self.master.connection.cache_key, str(source), remote
         )
         operation._remote_partial = f"{remote}.remote-ssh-mcp-{token}.partial"
         async with self._lock:
@@ -450,6 +524,93 @@ class TransferManager:
             return 0
         return metadata.st_size
 
+    @staticmethod
+    def _check_download_space(
+        partial_path: Path,
+        destination: Path,
+        total_bytes: int,
+        partial_size: int,
+    ) -> None:
+        free_bytes = shutil.disk_usage(partial_path.parent).free
+        required_bytes = max(0, total_bytes - partial_size)
+        if free_bytes < required_bytes:
+            raise RemoteMCPError(
+                "insufficient_local_space",
+                "local filesystem does not have enough free space for the download",
+                {"required_bytes": required_bytes, "free_bytes": free_bytes},
+            )
+        try:
+            destination_directory = destination.parent
+            if _filesystem_id(destination_directory) == _filesystem_id(
+                partial_path.parent
+            ):
+                return
+            destination_free = shutil.disk_usage(destination_directory).free
+        except OSError as error:
+            raise RemoteMCPError(
+                "invalid_local_path", "local destination directory cannot be inspected"
+            ) from error
+        if destination_free < total_bytes:
+            raise RemoteMCPError(
+                "insufficient_local_space",
+                "the local destination filesystem does not have enough free space "
+                "for the download",
+                {"required_bytes": total_bytes, "free_bytes": destination_free},
+            )
+
+    def _publish_download(
+        self, operation: TransferOperation, expected_hash: str
+    ) -> None:
+        """Publish a verified partial at a new local path without replacement."""
+        partial = operation._partial_path
+        assert partial is not None
+        try:
+            destination = self.paths.resolve_destination(operation.local_path)
+        except RemoteMCPError as error:
+            if error.code == "local_path_exists":
+                partial.unlink(missing_ok=True)
+            raise
+        if operation._cancel_event.is_set():
+            raise _TransferCancelled
+        try:
+            os.link(partial, destination)
+        except FileExistsError as error:
+            partial.unlink(missing_ok=True)
+            raise _local_exists_error() from error
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise _publish_failed(error) from error
+            try:
+                _copy_verified_partial(
+                    partial, destination, expected_hash, operation._cancel_event
+                )
+            except RemoteMCPError as copy_error:
+                if copy_error.code == "local_path_exists":
+                    partial.unlink(missing_ok=True)
+                raise
+        with contextlib.suppress(OSError):
+            partial.unlink()
+
+    @staticmethod
+    async def _finish_blocking(
+        operation: TransferOperation, function: Callable[[], None]
+    ) -> None:
+        """Run blocking publication and wait for it to stop before returning.
+
+        Cancellation sets the operation's event and waits for the worker thread,
+        so no thread can publish after the operation is reported cancelled. If
+        the worker had already published, the operation completes instead.
+        """
+        work = asyncio.ensure_future(asyncio.to_thread(function))
+        try:
+            await asyncio.shield(work)
+        except asyncio.CancelledError:
+            operation._cancel_event.set()
+            await asyncio.wait({work})
+            if work.cancelled() or work.exception() is not None:
+                raise
+            return
+
     async def _run_download(self, operation: TransferOperation) -> None:
         self._set_state(operation, TransferState.RUNNING)
         assert operation._local_absolute is not None
@@ -464,16 +625,13 @@ class TransferManager:
             operation.total_bytes = metadata["size"]
             partial_size = self._validate_partial(partial_path, operation.total_bytes)
             operation.bytes_transferred = partial_size
-            free_bytes = await asyncio.to_thread(
-                lambda: shutil.disk_usage(partial_path.parent).free
+            await asyncio.to_thread(
+                self._check_download_space,
+                partial_path,
+                operation._local_absolute,
+                operation.total_bytes,
+                partial_size,
             )
-            required_bytes = max(0, operation.total_bytes - partial_size)
-            if free_bytes < required_bytes:
-                raise RemoteMCPError(
-                    "insufficient_local_space",
-                    "local filesystem does not have enough free space for the download",
-                    {"required_bytes": required_bytes, "free_bytes": free_bytes},
-                )
 
             source = f"{self.master.connection.rsync_target}:{operation.remote_path}"
             await self._run_rsync(operation, source, str(partial_path))
@@ -489,28 +647,14 @@ class TransferManager:
                     "download SHA-256 does not match the remote source",
                 )
 
-            destination = self.paths.resolve_destination(
-                operation.local_path, overwrite=operation.overwrite
+            await self._finish_blocking(
+                operation,
+                lambda: self._publish_download(operation, local_hash),
             )
-            try:
-                if operation.overwrite:
-                    os.replace(operation._partial_path, destination)
-                else:
-                    os.link(operation._partial_path, destination)
-                    operation._partial_path.unlink()
-            except FileExistsError as error:
-                raise RemoteMCPError(
-                    "local_path_exists", "local destination already exists"
-                ) from error
-            except OSError as error:
-                raise RemoteMCPError(
-                    "transfer_publish_failed",
-                    f"verified download could not be published: {error.strerror}",
-                ) from error
             operation.sha256 = local_hash
             operation.bytes_transferred = operation.total_bytes
             self._set_state(operation, TransferState.COMPLETED)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, _TransferCancelled):
             if operation._partial_path.exists() and operation._partial_path.is_file():
                 operation.bytes_transferred = operation._partial_path.stat().st_size
             self._set_state(operation, TransferState.CANCELLED)
@@ -554,29 +698,25 @@ class TransferManager:
             )
 
     async def _publish_upload(self, operation: TransferOperation) -> None:
+        """Link the verified remote partial to a new name; never replace a file."""
         assert operation._remote_partial is not None
         partial = shlex.quote(operation._remote_partial)
         final = shlex.quote(operation.remote_path)
-        if operation.overwrite:
-            command = f"mv -fT -- {partial} {final}"
-        else:
-            command = (
-                f"if ln -- {partial} {final}; then\n"
-                f"  rm -f -- {partial} || exit 79\n"
-                f"elif test -e {final} || test -L {final}; then\n"
-                f"  rm -f -- {partial} || exit 79\n"
-                "  exit 80\n"
-                "else\n"
-                "  exit $?\n"
-                "fi"
-            )
+        command = (
+            f"if ln -- {partial} {final}; then\n"
+            f"  rm -f -- {partial} || exit 79\n"
+            f"elif test -e {final} || test -L {final}; then\n"
+            f"  rm -f -- {partial} || exit 79\n"
+            "  exit 80\n"
+            "else\n"
+            "  exit $?\n"
+            "fi"
+        )
         result = await self.runner.run_script(command)
         if result.exit_code == 0:
             return
-        if not operation.overwrite and result.exit_code == 80:
-            raise RemoteMCPError(
-                "remote_path_exists", "remote destination already exists"
-            )
+        if result.exit_code == 80:
+            raise _remote_exists_error()
         raise RemoteMCPError(
             "transfer_publish_failed",
             "verified upload could not be published",
@@ -594,12 +734,8 @@ class TransferManager:
                     "invalid_local_path", "upload source is not a regular file"
                 )
             operation.total_bytes = metadata.st_size
-            if not operation.overwrite and await self._remote_exists(
-                operation.remote_path
-            ):
-                raise RemoteMCPError(
-                    "remote_path_exists", "remote destination already exists"
-                )
+            if await self._remote_exists(operation.remote_path):
+                raise _remote_exists_error()
             await self._prepare_remote_partial(
                 operation._remote_partial, operation.total_bytes
             )
@@ -623,7 +759,7 @@ class TransferManager:
             await self._publish_upload(operation)
             operation.sha256 = local_hash
             self._set_state(operation, TransferState.COMPLETED)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, _TransferCancelled):
             self._set_state(operation, TransferState.CANCELLED)
         except RemoteMCPError as error:
             operation.error = error.to_dict()

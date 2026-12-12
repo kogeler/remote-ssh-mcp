@@ -1492,7 +1492,7 @@ wheels = [
 
 [[package]]
 name = "remote-ssh-mcp"
-version = "0.4.0"
+version = "1.0.0"
 source = { editable = "." }
 default-groups = []
 dependencies = [
@@ -1529,7 +1529,7 @@ standalone = [
 requires-dist = [
     { name = "mcp", specifier = ">=2.3,<3" },
     { name = "pydantic", specifier = ">=2.14.4,<3" },
-    { name = "ssh-wrapper", specifier = ">=0.1.1,<0.2" },
+    { name = "ssh-wrapper", specifier = ">=0.2.0,<0.3" },
 ]
 
 [package.metadata.requires-dev]
@@ -1688,11 +1688,11 @@ wheels = [
 
 [[package]]
 name = "ssh-wrapper"
-version = "0.1.1"
+version = "0.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f7/95/9ba9d284def8d49abae51b86c73d78d86c7fc717690e968b7424d36105cc/ssh_wrapper-0.1.1.tar.gz", hash = "sha256:3791f61e202e86f045d9f5494053b6a948c1fb3eeb520c438be9d114179f22df", size = 17704, upload-time = "2026-09-08T09:01:44.337Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7d/62/7d82a3afbf735e7332518ca76c0b93320a20a6487f0e6a879c6a1d4be132/ssh_wrapper-0.2.0.tar.gz", hash = "sha256:5704d319a1d22b333e77ca188b479efef65047aad9eeb3c8434d82baf16947a4", size = 20061, upload-time = "2026-12-12T12:45:46.901Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2c/49/e9c5a1a760db54e6964b1d088b7083def19f1f39817af5cf726b8bdb3866/ssh_wrapper-0.1.1-py3-none-any.whl", hash = "sha256:93874d7c0cf7fed017d0614d622fdbea71f6c3d30594b3ce332b74b3aaa0f2ff", size = 19167, upload-time = "2026-09-08T09:01:43.198Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/52/db60ff0fe7ec900a708462e73338b9ab8beedc1e099e59c607cac9115385/ssh_wrapper-0.2.0-py3-none-any.whl", hash = "sha256:b48526fb6c3e1c50ae49ecde8f1e292f8f9caf0719c0c9f534084e56bfff3aab", size = 19762, upload-time = "2026-12-12T12:45:45.559Z" },
 ]
 
 [[package]]

@@ -21,9 +21,12 @@ from remote_ssh_mcp.config import RuntimeConfig
 from remote_ssh_mcp.master import ConnectionState, OpenSSHMaster
 from remote_ssh_mcp.mcp_models import (
     ConnectInput,
+    DownloadStartInput,
     ExecInput,
     SessionInput,
+    TransferData,
     TransferIdInput,
+    UploadStartInput,
 )
 from remote_ssh_mcp.server import (
     SERVER_INSTRUCTIONS,
@@ -298,6 +301,71 @@ def test_tool_schemas_are_strict_and_only_connect_selects_authority() -> None:
     assert "disconnect needs only session_id" in SERVER_INSTRUCTIONS
 
 
+def test_transfers_have_no_overwrite_option_and_instruct_new_paths() -> None:
+    tools = {
+        definition.name: definition.protocol_tool() for definition in TOOL_DEFINITIONS
+    }
+    for name in ("download_start", "upload_start"):
+        tool = tools[name]
+        assert set(tool.input_schema["properties"]) == {
+            "session_id",
+            "session_key",
+            "remote_path",
+            "local_path",
+        }
+        assert "overwrite" not in json.dumps(tool.input_schema)
+        assert "must not exist" in (tool.description or "")
+        assert "never overwrites" in (tool.description or "")
+        assert "absolute" in (tool.description or "")
+        assert "local root" not in (tool.description or "")
+        local = tool.input_schema["properties"]["local_path"]["description"]
+        assert local.startswith("Absolute")
+        assert ".remote-ssh-mcp" in local
+    download_local = tools["download_start"].input_schema["properties"]["local_path"]
+    upload_remote = tools["upload_start"].input_schema["properties"]["remote_path"]
+    for field in (download_local, upload_remote):
+        assert "must not exist yet and is never overwritten" in field["description"]
+    assert "overwrite" not in TransferData.model_fields
+    for name in ("transfer_status", "transfer_cancel", "transfer_list"):
+        assert '"overwrite"' not in json.dumps(tools[name].output_schema)
+
+    instructions = SERVER_INSTRUCTIONS
+    for phrase in (
+        "Every local path must be absolute",
+        ".remote-ssh-mcp",
+        "Transfers read any existing file",
+        "creates only a file that does not exist yet",
+        "there is no overwrite option",
+        "local_path_exists or remote_path_exists",
+        "Always save to a new path, then move the file to its final place",
+        "Never try to overwrite a file in place",
+        "spool_path is an absolute local file",
+    ):
+        assert phrase in instructions, phrase
+    assert "relative to the server's local root" not in instructions
+    assert "absolute local path" not in instructions
+
+
+@pytest.mark.parametrize("model", [DownloadStartInput, UploadStartInput])
+@pytest.mark.parametrize("value", [True, False])
+def test_overwrite_argument_is_rejected_as_unknown(
+    model: type[Any], value: bool
+) -> None:
+    arguments = {
+        "session_id": "0" * 32,
+        "session_key": "A" * 43,
+        "remote_path": "/remote/file",
+        "local_path": "/local/file",
+    }
+    assert model.model_validate(arguments)
+
+    message = validation_message(model, {**arguments, "overwrite": value})
+
+    assert message == (
+        "tool arguments failed strict validation; unknown fields are not allowed"
+    )
+
+
 def validation_message(model: type[Any], arguments: dict[str, Any]) -> str:
     with pytest.raises(ValidationError) as raised:
         model.model_validate(arguments)
@@ -442,7 +510,7 @@ async def test_application_starts_without_sessions_and_reports_connecting(
 @pytest.mark.asyncio
 @pytest.mark.host
 async def test_real_stdio_protocol_with_independent_keyed_sessions(
-    tmp_path: Path,
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
     fake_bin = tmp_path / "bin"
     install_process_fakes(fake_bin)
@@ -460,6 +528,7 @@ async def test_real_stdio_protocol_with_independent_keyed_sessions(
     cancel_source = tmp_path / "cancel source.bin"
     cancel_source.write_bytes(b"cancel-data" * 800_000)
     (tmp_path / "downloads").mkdir()
+    outside_root = tmp_path_factory.mktemp("outside-local-root")
     tmp_path.chmod(0o777)
     server_command = isolated_server_command(tmp_path)
     environment = {
@@ -618,6 +687,25 @@ async def test_real_stdio_protocol_with_independent_keyed_sessions(
             assert command["exit_code"] == 7
             assert command["stdout"]["data"] == "output"
             assert command["stderr"]["data"] == "error"
+            spooled = await call_ok(
+                session,
+                "exec",
+                {**first_keyed, "command": "printf spooled", "spool_output": True},
+            )
+            spool_path = Path(spooled["stdout"]["spool_path"])
+            assert spool_path.is_absolute()
+            assert spool_path.parent == tmp_path.resolve() / ".remote-ssh-mcp/spool"
+            assert spool_path.read_bytes() == b"spooled"
+            await call_error(
+                session,
+                "upload_start",
+                {
+                    **first_keyed,
+                    "local_path": str(spool_path),
+                    "remote_path": str(tmp_path / "remote spool copy"),
+                },
+                "invalid_local_path",
+            )
 
             parallel_first, parallel_second = await asyncio.gather(
                 call_ok(
@@ -695,9 +783,11 @@ async def test_real_stdio_protocol_with_independent_keyed_sessions(
                 {
                     **first_keyed,
                     "remote_path": str(remote_source),
-                    "local_path": "downloads/result.bin",
+                    "local_path": str(tmp_path / "downloads/result.bin"),
                 },
             )
+            assert download["local_path"] == str(tmp_path / "downloads/result.bin")
+            assert "overwrite" not in download
             download_result = await wait_for_transfer(
                 session, first_keyed, download["operation_id"]
             )
@@ -705,6 +795,46 @@ async def test_real_stdio_protocol_with_independent_keyed_sessions(
             assert (
                 tmp_path / "downloads/result.bin"
             ).read_bytes() == remote_source.read_bytes()
+            outside_download = await call_ok(
+                session,
+                "download_start",
+                {
+                    **first_keyed,
+                    "remote_path": str(remote_source),
+                    "local_path": str(outside_root / "outside.bin"),
+                },
+            )
+            outside_result = await wait_for_transfer(
+                session, first_keyed, outside_download["operation_id"]
+            )
+            assert outside_result["state"] == "completed"
+            assert outside_result["local_path"] == str(outside_root / "outside.bin")
+            assert (
+                outside_root / "outside.bin"
+            ).read_bytes() == remote_source.read_bytes()
+            await call_error(
+                session,
+                "download_start",
+                {
+                    **first_keyed,
+                    "remote_path": str(remote_source),
+                    "local_path": str(tmp_path / "downloads/result.bin"),
+                },
+                "local_path_exists",
+            )
+            overwrite = await call_error(
+                session,
+                "download_start",
+                {
+                    **first_keyed,
+                    "remote_path": str(remote_source),
+                    "local_path": str(tmp_path / "downloads/replaced.bin"),
+                    "overwrite": True,
+                },
+                "invalid_arguments",
+            )
+            assert "unknown fields are not allowed" in overwrite["message"]
+            assert not (tmp_path / "downloads/replaced.bin").exists()
             await call_error(
                 session,
                 "transfer_status",
@@ -718,15 +848,42 @@ async def test_real_stdio_protocol_with_independent_keyed_sessions(
                 "upload_start",
                 {
                     **second_keyed,
-                    "local_path": "upload source.bin",
+                    "local_path": str(upload_source),
                     "remote_path": str(remote_upload),
                 },
             )
+            assert upload["local_path"] == str(upload_source)
             upload_result = await wait_for_transfer(
                 session, second_keyed, upload["operation_id"]
             )
             assert upload_result["state"] == "completed"
             assert remote_upload.read_bytes() == upload_source.read_bytes()
+            refused_upload = await call_ok(
+                session,
+                "upload_start",
+                {
+                    **second_keyed,
+                    "local_path": str(remote_source),
+                    "remote_path": str(remote_upload),
+                },
+            )
+            refused_result = await wait_for_transfer(
+                session, second_keyed, refused_upload["operation_id"]
+            )
+            assert refused_result["state"] == "failed"
+            assert refused_result["error"]["code"] == "remote_path_exists"
+            assert remote_upload.read_bytes() == upload_source.read_bytes()
+            await call_error(
+                session,
+                "upload_start",
+                {
+                    **second_keyed,
+                    "local_path": str(upload_source),
+                    "remote_path": str(tmp_path / "remote replaced.bin"),
+                    "overwrite": True,
+                },
+                "invalid_arguments",
+            )
 
             cancellable = await call_ok(
                 session,
@@ -734,7 +891,7 @@ async def test_real_stdio_protocol_with_independent_keyed_sessions(
                 {
                     **first_keyed,
                     "remote_path": str(cancel_source),
-                    "local_path": "downloads/cancelled.bin",
+                    "local_path": str(tmp_path / "downloads/cancelled.bin"),
                 },
             )
             await call_error(
@@ -743,7 +900,7 @@ async def test_real_stdio_protocol_with_independent_keyed_sessions(
                 {
                     **second_keyed,
                     "remote_path": str(remote_source),
-                    "local_path": "downloads/cancelled.bin",
+                    "local_path": str(tmp_path / "downloads/cancelled.bin"),
                 },
                 "transfer_conflict",
             )
@@ -764,11 +921,13 @@ async def test_real_stdio_protocol_with_independent_keyed_sessions(
             second_transfers = await call_ok(session, "transfer_list", second_keyed)
             assert {value["operation_id"] for value in first_transfers} == {
                 download["operation_id"],
+                outside_download["operation_id"],
                 cancellable["operation_id"],
             }
-            assert [value["operation_id"] for value in second_transfers] == [
-                upload["operation_id"]
-            ]
+            assert {value["operation_id"] for value in second_transfers} == {
+                upload["operation_id"],
+                refused_upload["operation_id"],
+            }
 
             unknown_field = await call_error(
                 session,
@@ -778,16 +937,22 @@ async def test_real_stdio_protocol_with_independent_keyed_sessions(
             )
             assert "unknown fields are not allowed" in unknown_field["message"]
             assert "target" not in unknown_field["message"]
-            await call_error(
-                session,
-                "download_start",
-                {
-                    **first_keyed,
-                    "remote_path": str(remote_source),
-                    "local_path": "../escape",
-                },
-                "invalid_local_path",
-            )
+            for invalid_local in (
+                "../escape",
+                "downloads/relative.bin",
+                f"{tmp_path}/downloads/../escape.bin",
+                f"{tmp_path}/.remote-ssh-mcp/partials/new.bin",
+            ):
+                await call_error(
+                    session,
+                    "download_start",
+                    {
+                        **first_keyed,
+                        "remote_path": str(remote_source),
+                        "local_path": invalid_local,
+                    },
+                    "invalid_local_path",
+                )
 
             disconnect_pid_file = tmp_path / "disconnect-command-pid"
             active_at_disconnect = asyncio.create_task(

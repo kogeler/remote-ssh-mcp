@@ -1,14 +1,27 @@
 # Copyright (c) 2026 kogeler
 # SPDX-License-Identifier: MIT
 
-"""Build a pull-request body with a changelog-managed section."""
+"""Build a pull-request body with a changelog-managed section.
+
+render --changelog FILE --existing-body FILE --output FILE
+    write the body with its managed block replaced or appended.
+sync --changelog FILE
+    in the PR metadata workflow: read the body of the event's same-repository
+    pull request, render it, re-read the body, and write only when nobody
+    edited it meanwhile.
+"""
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import json
+import os
 import re
 import sys
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 START_MARKER = "<!-- remote-ssh-mcp-changelog:start -->"
 END_MARKER = "<!-- remote-ssh-mcp-changelog:end -->"
@@ -75,7 +88,66 @@ def updated_body(existing_body: str, section: str) -> str:
     return updated
 
 
-def _run(arguments: argparse.Namespace) -> None:
+def _github_api() -> ModuleType:
+    path = Path(__file__).resolve().parent / "github_api.py"
+    existing = sys.modules.get("github_api")
+    if existing is not None and getattr(existing, "__file__", None) == str(path):
+        return existing
+    spec = importlib.util.spec_from_file_location("github_api", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["github_api"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _body(pull: object) -> str:
+    if not isinstance(pull, dict):
+        raise PullRequestBodyError("GitHub returned an invalid pull request")
+    body = pull.get("body")
+    if body is None:
+        return ""
+    if not isinstance(body, str):
+        raise PullRequestBodyError("GitHub returned an invalid pull-request body")
+    if len(body.encode("utf-8")) > MAX_PR_BODY_BYTES:
+        raise PullRequestBodyError("pull-request body exceeds the supported size limit")
+    return body
+
+
+def same_repository_pull_request(event: object, repository: str) -> int:
+    """Return the event's pull-request number only for a branch of this repository."""
+    pull = event.get("pull_request") if isinstance(event, dict) else None
+    head = pull.get("head") if isinstance(pull, dict) else None
+    head_repository = head.get("repo") if isinstance(head, dict) else None
+    number = pull.get("number") if isinstance(pull, dict) else None
+    if (
+        not isinstance(head_repository, dict)
+        or head_repository.get("full_name") != repository
+    ):
+        raise PullRequestBodyError("refusing to update a pull request from a fork")
+    if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+        raise PullRequestBodyError("the event has no pull-request number")
+    return number
+
+
+def synchronize(github: Any, number: int, changelog: str) -> bool:
+    """Write the managed block unless the body changed since it was read."""
+    path = github.path(f"/pulls/{number}")
+    previous = _body(github.json("GET", path))
+    updated = updated_body(previous, latest_changelog_section(changelog))
+    current = _body(github.json("GET", path))
+    if current != previous:
+        raise PullRequestBodyError(
+            "pull-request body changed; refusing concurrent overwrite"
+        )
+    if updated == current:
+        return False
+    github.json("PATCH", path, payload={"body": updated})
+    return True
+
+
+def _render(arguments: argparse.Namespace) -> None:
     changelog = _read_text(
         arguments.changelog,
         label="CHANGELOG.md",
@@ -92,16 +164,44 @@ def _run(arguments: argparse.Namespace) -> None:
     )
 
 
-def main() -> int:
-    """Render the managed body from command-line paths."""
+def _sync(arguments: argparse.Namespace) -> None:
+    api = _github_api()
+    changelog = _read_text(
+        arguments.changelog,
+        label="CHANGELOG.md",
+        maximum_bytes=MAX_CHANGELOG_BYTES,
+    )
+    github = api.GitHub.from_environment()
+    event_path = os.environ.get("GITHUB_EVENT_PATH", "")
+    if not event_path:
+        raise PullRequestBodyError("GITHUB_EVENT_PATH is required")
+    event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+    number = same_repository_pull_request(event, github.repository)
+    if synchronize(github, number, changelog):
+        api.annotate("notice", f"Pull request #{number}: changelog section written")
+    else:
+        api.annotate("notice", "Pull-request body already matches")
 
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--changelog", type=Path, required=True)
-    parser.add_argument("--existing-body", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
+
+def main(argv: list[str] | None = None) -> int:
+    """Render or synchronize the managed body."""
+
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    render = commands.add_parser("render")
+    render.add_argument("--changelog", type=Path, required=True)
+    render.add_argument("--existing-body", type=Path, required=True)
+    render.add_argument("--output", type=Path, required=True)
+    render.set_defaults(run=_render)
+    sync = commands.add_parser("sync")
+    sync.add_argument("--changelog", type=Path, required=True)
+    sync.set_defaults(run=_sync)
+    arguments = parser.parse_args(argv)
     try:
-        _run(parser.parse_args())
-    except (OSError, UnicodeError, PullRequestBodyError) as error:
+        arguments.run(arguments)
+    except (OSError, UnicodeError, ValueError, RuntimeError) as error:
         print(f"PR body error: {error}", file=sys.stderr)
         return 1
     return 0

@@ -5,6 +5,63 @@ SSH transport library have their own changelog.
 
 ## Unreleased
 
+## 1.0.0 - 2026-12-12
+
+### Changed
+
+- Local transfer paths are now absolute instead of relative to the server's
+  local root. `upload_start` can read and `download_start` can create any
+  local file the server's user may access, except inside the server's private
+  `.remote-ssh-mcp/` directory, which stays protected even through symbolic
+  links. Relative paths and `..` components fail with `invalid_local_path`.
+  Transfer results and `exec`/`sudo_exec` spool paths now report absolute
+  local paths. This changes the `download_start`, `upload_start`, and
+  transfer result schemas.
+- Removed the `overwrite` option from `download_start`, `upload_start`, and
+  transfer results. Every transfer now only creates a file that does not
+  exist yet, locally and remotely; an existing destination, including a
+  dangling symbolic link, fails with `local_path_exists` or
+  `remote_path_exists`, and a client that still sends `overwrite` receives
+  `invalid_arguments`. The server instructions and tool descriptions now tell
+  agents to save to a new path and move the file in a separate step.
+- A download whose destination is on another filesystem than the server's
+  private partials is now copied into an exclusive temporary file next to the
+  destination, verified against the remote SHA-256 again, and linked into
+  place without replacement; free space is checked on that filesystem too. A
+  destination that appears while a download runs fails with
+  `local_path_exists` and removes the now-useless partial.
+- Published the package to PyPI as `remote-ssh-mcp`; `uvx remote-ssh-mcp` now
+  runs the server. Its `remote-ssh-mcp` console script keeps private state in
+  `${XDG_STATE_HOME:-$HOME/.local/state}/remote-ssh-mcp`, created with mode
+  `0700` and refused when it is a symbolic link or owned by another user. The
+  source launcher, `python -m remote_ssh_mcp`, and the standalone executable
+  keep their local roots and never fall back to it; the console script inside
+  a `make runtime-venv` environment now also uses the per-user state root.
+- Listed the server in the MCP Registry as
+  `io.github.kogeler/remote-ssh-mcp-server`, run from the PyPI package with
+  `uvx` over stdio.
+- GitHub releases now also carry the wheel and sdist, and `SHA256SUMS.txt`
+  covers all four assets. The release workflow then publishes those exact
+  files to PyPI through trusted publishing with attestations and the registry
+  entry through GitHub OIDC. Each step runs only while its part of the current
+  version is incomplete, and PyPI never receives a file it already has.
+- `make package` now builds a reproducible wheel and sdist, installs the wheel
+  into a fresh locked venv, and completes an MCP stdio handshake through its
+  console script. CI runs it and validates `server.json` with a pinned
+  `mcp-publisher` on every pull request.
+- Moved all workflow logic into tested, standard-library-only `make github-*`
+  targets; every workflow step is now a pinned action or one `make` target.
+- Updated the runtime to `ssh-wrapper==0.2.0`. A cancelled `connect` or
+  session check now always ends as a cancellation, even when cleanup of its
+  OpenSSH control check or session-environment probe fails, instead of
+  surfacing that cleanup error or marking a healthy session `lost`. Closing a
+  master while its startup is still finishing now cancels that startup
+  immediately.
+- When the private SSH runtime directory cannot be removed, `disconnect` now
+  returns the path-free `connection_close_failed` error instead of
+  `internal_error`. The session still ends closed, and its server can be
+  connected again.
+
 ## 0.4.0 - 2026-12-12
 
 ### Changed

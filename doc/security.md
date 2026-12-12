@@ -11,10 +11,10 @@ remote SSH account and its programs, system and user OpenSSH configuration,
 the MCP client's approval policy, and on Linux the current UID's logind record
 and active user systemd environment.
 
-Agent-controlled inputs include commands, remote paths, local-root-relative
-paths, overwrite decisions, aliases, and direct host/user/port values.
-They are validated, bounded, or quoted at the local process boundary. Remote
-filenames and contents remain untrusted data.
+Agent-controlled inputs include commands, remote paths, absolute local paths,
+aliases, and direct host/user/port values. They are validated, bounded, or
+quoted at the local process boundary. Remote filenames and contents remain
+untrusted data.
 
 OpenSSH configuration is executable configuration: `ProxyCommand`,
 `ProxyJump`, `Match exec`, token providers, and similar directives may launch
@@ -63,21 +63,37 @@ free-form caller text that other agents would read.
 
 ## Local Files
 
-Every model-selected local path is relative to one explicit local root shared
-by all sessions: the source project which owns the prepared venv, or the
-directory containing a standalone executable. Traversal, NULs, protected
-internal paths, and symlink escapes are rejected. Spools and transfer partials use private directories and restrictive
-creation modes. Normal access controls of the current local user remain the
-outer trust boundary.
+Every model-selected local path must be absolute. Relative paths, `..`
+components, and NULs are rejected, and `~` is never expanded. Apart from the
+server's own private `.remote-ssh-mcp/` directory, a transfer may read or
+create any file that the current local user's normal access controls allow;
+those controls are the outer trust boundary, so approve local reads and writes
+as you would for any tool running as that user.
+
+The private directory lives in one explicit local root shared by all sessions:
+the source project which owns the prepared venv, or the directory containing a
+standalone executable. Its spools and transfer partials use private
+directories and restrictive creation modes. Transfers can neither read from
+nor write into it: a path inside it, or one that resolves into it through a
+symbolic link, fails with `invalid_local_path`.
+
+Transfer writes never replace an existing file. A download destination
+needs an existing parent directory, its final name must not exist at all, and
+even a dangling symbolic link counts as existing; publication uses a hard
+link, which cannot replace a name. An upload publishes its remote partial with
+`ln`, which equally cannot replace a name. There is no overwrite option, so an
+agent replaces a file only by saving to a new path and moving it in a separate,
+deliberately approved step. Public results and errors report only the path the
+caller supplied, normalized, never a resolved symbolic-link target.
 
 The launcher validates and starts the prepared runtime with Python isolated
 mode, so inherited `PYTHONPATH` and user-site packages cannot replace locked
 dependencies. The installed module verifies that its active virtual
 environment lives in the marked MCP project's `.venvs/<machine-user-key>/`
-directory for this machine and user, then uses that project as the local
-filesystem boundary. The project's `.version` must match the
+directory for this machine and user, then uses that project as the local root
+for its private state. The project's `.version` must match the
 active package. It never treats `site-packages`, the caller's working
-directory, or an ambient import path as that boundary.
+directory, or an ambient import path as that root.
 
 Source-checkout environments are scoped to the local machine and UID. The
 namespace uses HMAC-SHA-256 with a fixed application-specific key over
@@ -115,7 +131,9 @@ private keys are absent from tool schemas and operation metadata.
 ## Transfers And Cleanup
 
 Rsync uses the existing mux transport. File bytes remain outside MCP messages.
-Controlled partials are verified by SHA-256 before atomic publication.
+Controlled partials are verified by SHA-256 before atomic publication without
+replacement. A download published onto another filesystem is copied to an
+exclusive temporary file and verified again before it is linked.
 Timeout, cancellation, disconnect, client EOF, SIGINT, and SIGTERM stop owned
 processes and transfers without discovering or killing unrelated work.
 
@@ -140,6 +158,9 @@ status, not the diagnostic text.
   programs.
 - Other processes running as the same local user can access files that normal
   filesystem permissions allow; the project does not create a user sandbox.
+- Local transfers may read and create files anywhere the local user may. The
+  private-directory check resolves symbolic links but cannot recognize hard
+  links or bind mounts of its files.
 - Transfer operation metadata and sessions are in memory and do not survive
   server restart.
 - Server identity is the effective OpenSSH `HostName` and `Port`; different

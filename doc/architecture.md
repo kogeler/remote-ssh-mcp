@@ -6,7 +6,8 @@ The server provides structured remote operations while preserving native
 OpenSSH behavior for host keys, proxies, and hardware authentication. Its core
 invariants are one deliberate authentication and one owned transport per
 keyed session, at most one session per remote server, bounded outputs,
-resumable out-of-band transfer, and deterministic selective cleanup.
+resumable out-of-band transfer that never replaces an existing file, and
+deterministic selective cleanup.
 
 ## Process Model
 
@@ -32,7 +33,8 @@ adapts that public library API to MCP, supervises its MCP command process
 groups, and contains no second SSH transport implementation.
 
 `remote_ssh_mcp.config` owns MCP-specific limits and local-root selection;
-`remote_ssh_mcp.local_paths` owns containment below that root.
+`remote_ssh_mcp.local_paths` validates absolute local paths, protects the
+private internal directory in that root, and refuses existing destinations.
 `remote_ssh_mcp.master` is the small constructor adapter. `commands`,
 `inspection`, `sudo`, and `transfers` implement the MCP operations.
 `mcp_models` and `server` own strict public schemas, annotations, lifecycle,
@@ -80,8 +82,8 @@ command process; the watcher control channel never competes with payload input
 or the shell's child-status handling. Timeout, cancellation, or local transport
 loss therefore terminates remote descendants without losing a short-lived
 command's exit status. Stdout and stderr are drained concurrently; each capture
-is bounded independently. Optional full spooling writes only below the
-protected local boundary.
+is bounded independently. Optional full spooling writes only new files in the
+private internal directory and returns their absolute paths.
 
 Inspection invokes fixed remote programs and parses their machine-readable
 output into strict models. `sudo_exec` uses the same runner with a fixed sudo
@@ -94,11 +96,16 @@ Each single-file transfer has an in-memory operation record, random public ID,
 and asynchronous task. Rsync copies directly between local storage and the
 remote account, while MCP carries only bounded progress and diagnostic tails.
 
-Partial names are deterministic over direction, connection identity, source,
-and destination. Downloads use a protected local partial; uploads use a
-same-directory remote partial. SHA-256 verification precedes atomic final
-publication. Completed metadata has bounded retention; transfer state does not
-survive server restart.
+Local paths are absolute. Partial names are deterministic over direction,
+connection identity, resolved local path, and remote path. Downloads use a
+protected local partial; uploads use a same-directory remote partial. SHA-256
+verification precedes atomic final publication, which only ever creates a new
+name: a local hard link, or a verified copy into an exclusive temporary file
+that is then linked when the destination is on another filesystem, and a remote
+`ln`. An existing destination fails and removes the now-useless partial; there
+is no replacement mode. Destination reservations key on the resolved local
+path or the remote path of one SSH authority. Completed metadata has bounded
+retention; transfer state does not survive server restart.
 
 ## Components
 
@@ -115,7 +122,8 @@ survive server restart.
   bounded capture.
 - `remote_ssh_mcp/inspection.py` parses structured filesystem inspection.
 - `remote_ssh_mcp/sudo.py` enforces passwordless, cache-independent sudo.
-- `remote_ssh_mcp/local_paths.py` confines local paths and private state.
+- `remote_ssh_mcp/local_paths.py` validates absolute local paths and owns
+  private state.
 - `remote_ssh_mcp/transfers.py` owns rsync, resume, verification,
   publication, and cross-session destination reservations.
 - `remote_ssh_mcp/mcp_models.py` defines strict protocol input/output models.
@@ -136,17 +144,19 @@ survive server restart.
 - Serialized authentication keeps each PIN dialog or hardware touch
   attributable to one pending session.
 - Rsync streams and resumes large files without carrying their bytes in MCP.
+- Transfers read any existing file but only create new files, so replacing a
+  file is always a separate, deliberately approved move.
 - `sudo -n -k` requires an explicit NOPASSWD policy on every invocation.
 - Explicit runtime installation keeps dependency mutation out of launch.
 - The marked project owning the active venv in its machine-scoped
-  `.venvs/<machine-user-key>/` directory is the only implicit local filesystem
-  boundary; its project version must match the active package, and package
-  installation paths are never boundaries.
+  `.venvs/<machine-user-key>/` directory is the only implicit local root for
+  private server state; its project version must match the active package, and
+  package installation paths are never roots.
 - Make and the launcher select that namespace with the standard-library-only
   `remote_ssh_mcp/machine.py` before any venv exists, so a checkout shared
   across machines never runs another host's interpreter or native extensions.
 - A standalone executable instead receives its own containing directory as an
-  explicit local boundary; PyInstaller's temporary extraction directory and
+  explicit local root; PyInstaller's temporary extraction directory and
   the caller's current directory are never used.
 - Validated tar pipes isolate container inputs and outputs from host paths.
 

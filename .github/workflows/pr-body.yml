@@ -25,6 +25,10 @@ concurrency:
   group: pr-body-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+# The same-repository guard keeps the write token from fork code. The job checks
+# out the exact pull-request head, and make github-pr-body reads the body,
+# renders the bounded changelog section, re-reads the body, and writes only
+# when nobody edited it meanwhile.
 jobs:
   update:
     name: Update managed changelog section
@@ -34,12 +38,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    container:
-      image: docker.io/library/python@sha256:1a3c6dbfd2173971abba880c3cc2ec4643690901f6ad6742d0827bae6cefc925
-    env:
-      EXISTING_BODY: ${{ github.workspace }}/.existing-pr-body.md
-      EXPECTED_REPOSITORY: kogeler/remote-ssh-mcp-server
-      UPDATED_BODY: ${{ github.workspace }}/.updated-pr-body.md
     steps:
       - name: Check out pull request head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,55 +45,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
-      - name: Read current pull request body
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const fs = await import("node:fs/promises");
-            const repository = `${context.repo.owner}/${context.repo.repo}`;
-            if (repository !== process.env.EXPECTED_REPOSITORY) {
-              throw new Error(`Refusing to update unexpected repository ${repository}`);
-            }
-            const pull = context.payload.pull_request;
-            const current = await github.rest.pulls.get({
-              ...context.repo,
-              pull_number: pull.number,
-            });
-            await fs.writeFile(process.env.EXISTING_BODY, current.data.body || "", "utf8");
-
-      - name: Build managed body
-        run: >-
-          python .github/scripts/pr_body.py
-          --changelog CHANGELOG.md
-          --existing-body "$EXISTING_BODY"
-          --output "$UPDATED_BODY"
-
-      - name: Update only an unchanged pull-request body
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const fs = await import("node:fs/promises");
-            const repository = `${context.repo.owner}/${context.repo.repo}`;
-            if (repository !== process.env.EXPECTED_REPOSITORY) {
-              throw new Error(`Refusing to update unexpected repository ${repository}`);
-            }
-            const pull = context.payload.pull_request;
-            const body = await fs.readFile(process.env.UPDATED_BODY, "utf8");
-            const previous = await fs.readFile(process.env.EXISTING_BODY, "utf8");
-            const current = await github.rest.pulls.get({
-              ...context.repo,
-              pull_number: pull.number,
-            });
-            const currentBody = current.data.body || "";
-            if (currentBody !== previous) {
-              throw new Error("Pull-request body changed; refusing concurrent overwrite");
-            }
-            if (body === currentBody) {
-              core.notice("Pull-request body already matches");
-              return;
-            }
-            await github.rest.pulls.update({
-              ...context.repo,
-              pull_number: pull.number,
-              body,
-            });
+      - name: Synchronize the managed changelog section
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: make github-pr-body

@@ -293,7 +293,7 @@ class CommandRunner:
         captured = bytearray()
         total = 0
         spool = None
-        display_path = None
+        public_spool_path = None
         try:
             if spool_path is not None:
                 descriptor = os.open(
@@ -302,7 +302,7 @@ class CommandRunner:
                     0o600,
                 )
                 spool = os.fdopen(descriptor, "wb")
-                display_path = self.paths.display(spool_path)
+                public_spool_path = str(spool_path)
             while True:
                 chunk = await reader.read(65_536)
                 if not chunk:
@@ -322,7 +322,7 @@ class CommandRunner:
             raw=bytes(captured),
             total_bytes=total,
             truncated=total > len(captured),
-            spool_path=display_path,
+            spool_path=public_spool_path,
         )
 
     @staticmethod

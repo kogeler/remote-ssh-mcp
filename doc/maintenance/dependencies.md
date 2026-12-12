@@ -9,7 +9,9 @@ change it; never edit it by hand.
 
 `pyproject.toml` owns the requirements the lock satisfies. The published
 runtime requirements in `project.dependencies` carry a lower and an upper
-bound, because installed package metadata never sees the lock. Development
+bound, because installed package metadata never sees the lock: the PyPI
+package, and therefore `uvx remote-ssh-mcp`, resolves within those bounds at
+install time. Development
 tools live in standard `dependency-groups`, each with a lower bound only:
 
 | Group | Environment | Contents |
@@ -59,6 +61,13 @@ Dependabot is configured so that its pull requests never block each other:
   until a release has been public for a week.
 - The pip ecosystem for `/tools/uv` updates the hash-pinned uv; GitHub
   Actions updates are grouped the same way.
+
+Dependabot does not track `mcp-publisher`. Its version and the per-architecture
+SHA-256 values in `.github/scripts/mcp_registry.py` are updated together by
+hand from the `registry_<version>_checksums.txt` file of the matching
+[MCP Registry release](https://github.com/modelcontextprotocol/registry/releases),
+and `SCHEMA` moves to the `server.json` schema that publisher version
+expects.
 
 GitHub reads `uv.lock` natively for the dependency graph, Dependabot alerts,
 and Dependency Review; the repository submits no separate snapshot.

@@ -12,6 +12,7 @@ import asyncio
 import base64
 import hashlib
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -446,7 +447,9 @@ async def exercise_commands(session: ToolCaller) -> None:
     assert bounded["stdout"]["captured_bytes"] == 4096
     assert bounded["stdout"]["total_bytes"] == 16384
     assert bounded["stdout"]["truncated"] is True
-    assert bounded["stdout"]["spool_path"].startswith(".remote-ssh-mcp/spool/")
+    spool_path = bounded["stdout"]["spool_path"]
+    assert re.fullmatch(r"/.+/\.remote-ssh-mcp/spool/[0-9a-f]{32}\.stdout", spool_path)
+    assert local_read(Path(spool_path)) == b"x" * 16384
 
     long_call = asyncio.create_task(
         session.call_tool(
@@ -574,31 +577,35 @@ async def exercise_sudo(session: ToolCaller) -> None:
 
 
 async def exercise_transfers(session: ToolCaller, marker: bytes) -> None:
+    downloads = REPOSITORY_ROOT / "downloads"
+    local_download = downloads / "large-download.bin"
     download_id, download_start = await start_transfer(
         session,
         "download_start",
         {
             "remote_path": f"{REMOTE_ROOT}/large-download.bin",
-            "local_path": "downloads/large-download.bin",
+            "local_path": str(local_download),
         },
     )
     assert "data" not in repr(download_start)
+    assert download_start["local_path"] == str(local_download)
+    assert "overwrite" not in download_start
     download = await wait_transfer(session, download_id)
     assert download["state"] == "completed"
-    local_download = REPOSITORY_ROOT / "downloads/large-download.bin"
     assert download["sha256"] == local_sha256(local_download)
     assert marker.decode() not in repr(download)
 
     upload_source = REPOSITORY_ROOT / "upload-large.bin"
     upload_hash = provide_upload_source(upload_source, marker, 16 * 1024 * 1024)
-    upload_id, _ = await start_transfer(
+    upload_id, upload_start = await start_transfer(
         session,
         "upload_start",
         {
-            "local_path": upload_source.name,
+            "local_path": str(upload_source),
             "remote_path": f"{REMOTE_ROOT}/uploaded-large.bin",
         },
     )
+    assert upload_start["local_path"] == str(upload_source)
     upload = await wait_transfer(session, upload_id)
     assert upload["state"] == "completed"
     assert upload["sha256"] == upload_hash
@@ -613,57 +620,117 @@ async def exercise_transfers(session: ToolCaller, marker: bytes) -> None:
         session,
         "upload_start",
         {
-            "local_path": upload_source.name,
+            "local_path": str(upload_source),
             "remote_path": f"{REMOTE_ROOT}/uploaded-large.bin",
         },
     )
     refused = await wait_transfer(session, refused_id)
     assert refused["state"] == "failed"
     assert refused["error"]["code"] == "remote_path_exists"
-
-    local_write(upload_source, b"explicit-overwrite")
-    overwrite_hash = hashlib.sha256(b"explicit-overwrite").hexdigest()
-    overwrite_id, _ = await start_transfer(
+    await call_error(
         session,
         "upload_start",
         {
-            "local_path": upload_source.name,
+            "local_path": str(upload_source),
             "remote_path": f"{REMOTE_ROOT}/uploaded-large.bin",
             "overwrite": True,
         },
+        "invalid_arguments",
     )
-    overwritten = await wait_transfer(session, overwrite_id)
-    assert overwritten["state"] == "completed"
-    assert overwritten["sha256"] == overwrite_hash
+
+    # A replacement is uploaded to a new path and then moved deliberately.
+    replacement = REPOSITORY_ROOT / "upload-replacement.bin"
+    local_write(replacement, b"explicit-replacement")
+    replacement_hash = hashlib.sha256(b"explicit-replacement").hexdigest()
+    replacement_id, _ = await start_transfer(
+        session,
+        "upload_start",
+        {
+            "local_path": str(replacement),
+            "remote_path": f"{REMOTE_ROOT}/uploaded-large.bin.new",
+        },
+    )
+    replaced_upload = await wait_transfer(session, replacement_id)
+    assert replaced_upload["state"] == "completed"
+    assert replaced_upload["sha256"] == replacement_hash
+    moved = await call_ok(
+        session,
+        "exec",
+        {
+            "command": (
+                f"mv -f -- {REMOTE_ROOT}/uploaded-large.bin.new "
+                f"{REMOTE_ROOT}/uploaded-large.bin && "
+                f"sha256sum -- {REMOTE_ROOT}/uploaded-large.bin | cut -d' ' -f1"
+            )
+        },
+    )
+    assert moved["stdout"]["data"].strip() == replacement_hash
 
     await call_error(
         session,
         "download_start",
         {
             "remote_path": f"{REMOTE_ROOT}/normal.txt",
-            "local_path": "downloads/large-download.bin",
+            "local_path": str(local_download),
         },
         "local_path_exists",
     )
+    await call_error(
+        session,
+        "download_start",
+        {
+            "remote_path": f"{REMOTE_ROOT}/normal.txt",
+            "local_path": str(downloads / "never-created.bin"),
+            "overwrite": True,
+        },
+        "invalid_arguments",
+    )
+    local_symlink(downloads / "dangling-link", str(downloads / "dangling-target"))
+    await call_error(
+        session,
+        "download_start",
+        {
+            "remote_path": f"{REMOTE_ROOT}/normal.txt",
+            "local_path": str(downloads / "dangling-link"),
+        },
+        "local_path_exists",
+    )
+    # A replacement is downloaded to a new path and then moved deliberately.
+    staged = downloads / "large-download.bin.new"
     replace_id, _ = await start_transfer(
         session,
         "download_start",
         {
             "remote_path": f"{REMOTE_ROOT}/normal.txt",
-            "local_path": "downloads/large-download.bin",
-            "overwrite": True,
+            "local_path": str(staged),
         },
     )
     replaced = await wait_transfer(session, replace_id)
     assert replaced["state"] == "completed"
+    local_run("mv", "-f", "--", str(staged), str(local_download))
     assert local_read(local_download) == b"normal-data"
+
+    outside_root = REPOSITORY_ROOT.parent / "outside-local-root"
+    local_run("mkdir", "-m", "0700", "--", str(outside_root))
+    outside_id, _ = await start_transfer(
+        session,
+        "download_start",
+        {
+            "remote_path": f"{REMOTE_ROOT}/normal.txt",
+            "local_path": str(outside_root / "normal.txt"),
+        },
+    )
+    outside = await wait_transfer(session, outside_id)
+    assert outside["state"] == "completed"
+    assert outside["local_path"] == str(outside_root / "normal.txt")
+    assert local_read(outside_root / "normal.txt") == b"normal-data"
 
     missing_id, _ = await start_transfer(
         session,
         "download_start",
         {
             "remote_path": f"{REMOTE_ROOT}/missing-transfer",
-            "local_path": "downloads/missing.bin",
+            "local_path": str(downloads / "missing.bin"),
         },
     )
     missing = await wait_transfer(session, missing_id)
@@ -675,29 +742,42 @@ async def exercise_transfers(session: ToolCaller, marker: bytes) -> None:
         "download_start",
         {
             "remote_path": f'{REMOTE_ROOT}/space "quote" semi; unicode.txt',
-            "local_path": "downloads/unusual.txt",
+            "local_path": str(downloads / "unusual.txt"),
         },
     )
     unusual = await wait_transfer(session, unusual_id)
     assert unusual["state"] == "completed"
-    assert local_read(REPOSITORY_ROOT / "downloads/unusual.txt") == b"unusual-data"
+    assert local_read(downloads / "unusual.txt") == b"unusual-data"
 
-    await call_error(
+    internal = REPOSITORY_ROOT / ".remote-ssh-mcp"
+    local_symlink(REPOSITORY_ROOT / "internal-link", str(internal))
+    for invalid_local in (
+        "../escape",
+        "downloads/relative.bin",
+        f"{downloads}/../escape",
+        str(internal / "partials" / "new.bin"),
+        str(REPOSITORY_ROOT / "internal-link" / "new.bin"),
+    ):
+        await call_error(
+            session,
+            "download_start",
+            {
+                "remote_path": f"{REMOTE_ROOT}/normal.txt",
+                "local_path": invalid_local,
+            },
+            "invalid_local_path",
+        )
+    spooled = await call_ok(
         session,
-        "download_start",
-        {
-            "remote_path": f"{REMOTE_ROOT}/normal.txt",
-            "local_path": "../escape",
-        },
-        "invalid_local_path",
+        "exec",
+        {"command": "head -c 8192 /dev/zero", "spool_output": True},
     )
-    local_symlink(REPOSITORY_ROOT / "escape-link", "/tmp")
     await call_error(
         session,
-        "download_start",
+        "upload_start",
         {
-            "remote_path": f"{REMOTE_ROOT}/normal.txt",
-            "local_path": "escape-link/outside",
+            "local_path": spooled["stdout"]["spool_path"],
+            "remote_path": f"{REMOTE_ROOT}/spool-copy.bin",
         },
         "invalid_local_path",
     )
@@ -709,7 +789,7 @@ async def exercise_transfers(session: ToolCaller, marker: bytes) -> None:
             "download_start",
             {
                 "remote_path": f"{REMOTE_ROOT}/cancel-download.bin",
-                "local_path": "downloads/resumed.bin",
+                "local_path": str(downloads / "resumed.bin"),
             },
         )
         partial = await wait_for_partial(session, cancel_id)
@@ -722,20 +802,20 @@ async def exercise_transfers(session: ToolCaller, marker: bytes) -> None:
     finally:
         set_download_rate_limit(False)
 
-    partial_size = local_largest_partial(REPOSITORY_ROOT / ".remote-ssh-mcp/partials")
+    partial_size = local_largest_partial(internal / "partials")
     assert partial_size > 0
     resume_id, _ = await start_transfer(
         session,
         "download_start",
         {
             "remote_path": f"{REMOTE_ROOT}/cancel-download.bin",
-            "local_path": "downloads/resumed.bin",
+            "local_path": str(downloads / "resumed.bin"),
         },
     )
     resumed = await wait_transfer(session, resume_id)
     assert resumed["state"] == "completed"
     assert resumed["total_bytes"] == 128 * 1024 * 1024
-    assert resumed["sha256"] == local_sha256(REPOSITORY_ROOT / "downloads/resumed.bin")
+    assert resumed["sha256"] == local_sha256(downloads / "resumed.bin")
 
     set_download_rate_limit(True)
     active_ids: list[str] = []
@@ -745,7 +825,7 @@ async def exercise_transfers(session: ToolCaller, marker: bytes) -> None:
             "download_start",
             {
                 "remote_path": f"{REMOTE_ROOT}/cancel-download.bin",
-                "local_path": "downloads/limit-one.bin",
+                "local_path": str(downloads / "limit-one.bin"),
             },
         )
         active_ids.append(first_id)
@@ -754,7 +834,7 @@ async def exercise_transfers(session: ToolCaller, marker: bytes) -> None:
             "download_start",
             {
                 "remote_path": f"{REMOTE_ROOT}/cancel-download.bin",
-                "local_path": "downloads/limit-one.bin",
+                "local_path": str(downloads / "limit-one.bin"),
             },
             "transfer_conflict",
         )
@@ -763,7 +843,7 @@ async def exercise_transfers(session: ToolCaller, marker: bytes) -> None:
             "download_start",
             {
                 "remote_path": f"{REMOTE_ROOT}/cancel-download.bin",
-                "local_path": "downloads/limit-two.bin",
+                "local_path": str(downloads / "limit-two.bin"),
             },
         )
         active_ids.append(second_id)
@@ -772,7 +852,7 @@ async def exercise_transfers(session: ToolCaller, marker: bytes) -> None:
             "download_start",
             {
                 "remote_path": f"{REMOTE_ROOT}/cancel-download.bin",
-                "local_path": "downloads/limit-three.bin",
+                "local_path": str(downloads / "limit-three.bin"),
             },
             "transfer_limit_reached",
         )
@@ -785,14 +865,18 @@ async def exercise_transfers(session: ToolCaller, marker: bytes) -> None:
         set_download_rate_limit(False)
 
     transfers = await call_ok_list(session, "transfer_list", {})
-    assert len(transfers) == 11
+    assert len(transfers) == 12
+    assert all(Path(value["local_path"]).is_absolute() for value in transfers)
     await call_error(
         session,
         "transfer_status",
         {"operation_id": "0" * 32},
         "transfer_not_found",
     )
-    evidence("download, upload, hashes, overwrite, cancel/resume, and limits")
+    evidence(
+        "download, upload, hashes, absolute paths, no-overwrite publication, "
+        "cancel/resume, and limits"
+    )
 
 
 def established_transports() -> int:
@@ -921,7 +1005,7 @@ async def exercise_independent_sessions(
             "download_start",
             {
                 "remote_path": f"{REMOTE_ROOT}/cancel-download.bin",
-                "local_path": "downloads/cross-session.bin",
+                "local_path": str(REPOSITORY_ROOT / "downloads/cross-session.bin"),
             },
         )
         await call_error(
@@ -929,7 +1013,7 @@ async def exercise_independent_sessions(
             "download_start",
             {
                 "remote_path": f"{REMOTE_ROOT}/normal.txt",
-                "local_path": "downloads/cross-session.bin",
+                "local_path": str(REPOSITORY_ROOT / "downloads/cross-session.bin"),
             },
             "transfer_conflict",
         )

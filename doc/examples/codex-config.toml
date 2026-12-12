@@ -1,5 +1,6 @@
 # Copy this table into a trusted project's .codex/config.toml. Local file paths
-# are relative to the server's local root. SSH targets are selected with connect.
+# are absolute, and transfers only create new files; they never overwrite one.
+# SSH targets are selected with connect.
 [mcp_servers.remote_machine]
 command = "remote-ssh-mcp"
 enabled = false
