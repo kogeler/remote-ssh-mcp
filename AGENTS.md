@@ -60,9 +60,16 @@ tree. The SSH runtime library is the exact published
 - Sessions authenticate one at a time.
 - Every secondary channel is mux-only and cannot authenticate independently.
 - `sudo_exec` always uses `sudo -n -k` and never accepts a password or PIN.
-- Local paths remain relative to the verified project root for the source
-  launcher or the executable directory for a standalone binary and cannot
-  escape that boundary.
+- Model-selected local paths are absolute; relative paths, `..` components,
+  and NULs fail with `invalid_local_path`, and `~` is never expanded.
+  Transfers may read any existing file and create files anywhere the local
+  user may, except in the server's private `.remote-ssh-mcp/` directory below
+  the local root, which they can neither read nor write, including through
+  symbolic links.
+- Every transfer write, local or remote, only creates a destination that does
+  not exist and publishes it without replacement. There is no overwrite
+  option, and an `overwrite` argument fails as `invalid_arguments`; agents are
+  told to save to a new path and move the file in a separate step.
 - Public output and diagnostic tails remain bounded; explicit full-output
   spools stay below the protected local root. Public errors expose no private
   local paths, raw OpenSSH diagnostics, secrets, or internal argv.

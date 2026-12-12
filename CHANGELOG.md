@@ -9,6 +9,27 @@ SSH transport library have their own changelog.
 
 ### Changed
 
+- Local transfer paths are now absolute instead of relative to the server's
+  local root. `upload_start` can read and `download_start` can create any
+  local file the server's user may access, except inside the server's private
+  `.remote-ssh-mcp/` directory, which stays protected even through symbolic
+  links. Relative paths and `..` components fail with `invalid_local_path`.
+  Transfer results and `exec`/`sudo_exec` spool paths now report absolute
+  local paths. This changes the `download_start`, `upload_start`, and
+  transfer result schemas.
+- Removed the `overwrite` option from `download_start`, `upload_start`, and
+  transfer results. Every transfer now only creates a file that does not
+  exist yet, locally and remotely; an existing destination, including a
+  dangling symbolic link, fails with `local_path_exists` or
+  `remote_path_exists`, and a client that still sends `overwrite` receives
+  `invalid_arguments`. The server instructions and tool descriptions now tell
+  agents to save to a new path and move the file in a separate step.
+- A download whose destination is on another filesystem than the server's
+  private partials is now copied into an exclusive temporary file next to the
+  destination, verified against the remote SHA-256 again, and linked into
+  place without replacement; free space is checked on that filesystem too. A
+  destination that appears while a download runs fails with
+  `local_path_exists` and removes the now-useless partial.
 - Updated the runtime to `ssh-wrapper==0.2.0`. A cancelled `connect` or
   session check now always ends as a cancellation, even when cleanup of its
   OpenSSH control check or session-environment probe fails, instead of
