@@ -134,6 +134,11 @@ whole-graph upgrade. Released-product changes require `.version`, its mirrors
 Never use a real SSH identity in unit tests. Do not commit or push unless the
 operator explicitly requests the corresponding action.
 
+Never write pull-request description text. The PR metadata workflow fills the
+description from `CHANGELOG.md`, so open a pull request with only a title and
+an empty body, and put everything a reviewer needs into the changelog entry.
+Never edit or append to an existing description.
+
 Run `make runtime-venv` before `make live-test` or a FIDO live target. The
 automatic live test creates its own key; FIDO key paths are supplied only on
 the command line and never stored in source, fixtures, or logs.
