@@ -10,9 +10,12 @@ contains a script, a multi-line `run` block, or `actions/github-script`. The
 logic behind the GitHub-specific targets in `make/github.mk` is
 standard-library-only Python under `.github/scripts/`, unit-tested with fake
 HTTP answers. Those scripts call the GitHub REST API through `urllib` with the
-job token, which only the step that needs it receives as `GITHUB_TOKEN`, and
-refuse any repository other than `kogeler/remote-ssh-mcp-server`. Every other
-target behaves the same locally:
+job token, which only the step that needs it receives as `GITHUB_TOKEN`. They
+take the repository only from GitHub's `GITHUB_REPOSITORY` and hard-code no
+repository name, so a rename needs no workflow change. The release notes'
+changelog link comes from `[project.urls] Repository` in the release's own
+tagged `pyproject.toml`, so a published release keeps matching its source.
+Every other target behaves the same locally:
 
 | Workflow step | Make target | Logic |
 | --- | --- | --- |

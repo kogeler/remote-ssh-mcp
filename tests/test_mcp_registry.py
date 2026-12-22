@@ -35,7 +35,7 @@ def test_server_json_points_to_the_pypi_package_over_stdio() -> None:
     assert document["version"] == version
     assert len(document["description"]) <= registry.MAX_DESCRIPTION
     assert document["repository"] == {
-        "url": "https://github.com/kogeler/remote-ssh-mcp-server",
+        "url": "https://github.com/kogeler/remote-ssh-mcp",
         "source": "github",
     }
     assert document["packages"] == [

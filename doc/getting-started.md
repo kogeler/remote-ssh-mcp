@@ -49,7 +49,7 @@ Clone the repository, enter its root, prepare the explicit runtime, and check
 the launcher:
 
 ```bash
-cd /path/to/remote-ssh-mcp-server
+cd /path/to/remote-ssh-mcp
 make runtime-venv
 export PATH="$PWD:$PATH"
 remote-ssh-mcp --help

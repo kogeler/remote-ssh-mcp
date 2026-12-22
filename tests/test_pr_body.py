@@ -138,7 +138,7 @@ def test_rejects_an_oversized_existing_body(tmp_path: Path) -> None:
 class PullRequests:
     """A pull request whose successive body reads are scripted."""
 
-    repository = "kogeler/remote-ssh-mcp-server"
+    repository = "kogeler/remote-ssh-mcp"
 
     def __init__(self, *bodies: str | None) -> None:
         self.bodies = list(bodies)

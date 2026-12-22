@@ -284,7 +284,8 @@ def test_workflows_are_triggers_and_every_decision_is_a_make_target() -> None:
 
     scripts = ROOT / ".github/scripts"
     api = (scripts / "github_api.py").read_text(encoding="utf-8")
-    assert 'EXPECTED_REPOSITORY = "kogeler/remote-ssh-mcp-server"' in api
+    # The repository comes from GitHub, so a rename needs no code change.
+    assert "kogeler/" not in api
     for name in ("github_api.py", "github_workflows.py", "mcp_registry.py"):
         source = (scripts / name).read_text(encoding="utf-8")
         imported = {

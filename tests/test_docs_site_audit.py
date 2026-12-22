@@ -13,7 +13,7 @@ import pytest
 
 from tools.audit_docs_site import AuditError, audit_site
 
-SITE_URL = "https://kogeler.github.io/remote-ssh-mcp-server/"
+SITE_URL = "https://kogeler.github.io/remote-ssh-mcp/"
 
 
 def _write_site(root: Path, *, body: str = '<a href="#start">Start</a>') -> None:
@@ -39,7 +39,7 @@ def _write_site(root: Path, *, body: str = '<a href="#start">Start</a>') -> None
     (root / "sitemap.xml.gz").write_bytes(gzip.compress(sitemap, mtime=0))
     (root / "llms.txt").write_text(
         f"# Remote SSH MCP\n\nCanonical documentation: {SITE_URL}\n\n"
-        "Documentation routes:\n- /remote-ssh-mcp-server/\n",
+        "Documentation routes:\n- /remote-ssh-mcp/\n",
         encoding="utf-8",
     )
     (root / "robots.txt").write_text(
@@ -67,7 +67,7 @@ def test_generated_site_audit_accepts_complete_project_site(tmp_path: Path) -> N
             "leaves project site",
         ),
         (
-            '<a href="http://kogeler.github.io/remote-ssh-mcp-server/">HTTP</a>',
+            '<a href="http://kogeler.github.io/remote-ssh-mcp/">HTTP</a>',
             "insecure HTTP reference",
         ),
     ],
@@ -116,7 +116,7 @@ def test_generated_site_audit_rejects_stale_llms_route(tmp_path: Path) -> None:
     _write_site(tmp_path)
     (tmp_path / "llms.txt").write_text(
         f"# Remote SSH MCP\n\nCanonical documentation: {SITE_URL}\n\n"
-        "Documentation routes:\n- /remote-ssh-mcp-server/missing/\n",
+        "Documentation routes:\n- /remote-ssh-mcp/missing/\n",
         encoding="utf-8",
     )
 

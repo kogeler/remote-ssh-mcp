@@ -6,7 +6,8 @@
 The job token arrives in ``GITHUB_TOKEN`` and is sent only to the GitHub API
 and upload hosts over HTTPS. Redirects are never followed automatically: a
 release-asset download follows exactly one HTTPS redirect without credentials.
-Every client refuses a repository other than ``EXPECTED_REPOSITORY``.
+The repository comes only from GitHub's ``GITHUB_REPOSITORY``; the job token
+can act on no other repository, so a rename or a fork needs no code change.
 """
 
 from __future__ import annotations
@@ -24,7 +25,9 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import IO, Any
 
-EXPECTED_REPOSITORY = "kogeler/remote-ssh-mcp-server"
+REPOSITORY_PATTERN = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+"
+)
 API_ROOT = "https://api.github.com"
 UPLOAD_ROOT = "https://uploads.github.com"
 API_VERSION = "2022-11-28"
@@ -201,8 +204,10 @@ class GitHub:
         transport: Transport = urllib_transport,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        if repository != EXPECTED_REPOSITORY:
-            raise WorkflowError(f"refusing unexpected repository {repository!r}")
+        if REPOSITORY_PATTERN.fullmatch(repository) is None or repository.endswith(
+            ("/.", "/..")
+        ):
+            raise WorkflowError(f"invalid GITHUB_REPOSITORY {repository!r}")
         if not token:
             raise WorkflowError("GITHUB_TOKEN is required")
         owner, name = repository.split("/", 1)

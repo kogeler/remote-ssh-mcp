@@ -338,6 +338,7 @@ def release_state(
         expected_body = version_policy.release_notes(
             github.file("CHANGELOG.md", release_commit),
             version_policy.Version.parse(version, source=".version"),
+            github.file("pyproject.toml", release_commit),
         )
     except version_policy.VersionError as error:
         raise WorkflowError(str(error)) from None

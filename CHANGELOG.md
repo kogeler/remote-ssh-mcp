@@ -5,6 +5,24 @@ SSH transport library have their own changelog.
 
 ## Unreleased
 
+### Changed
+
+- The GitHub repository is now `kogeler/remote-ssh-mcp`. The package's
+  project URLs, the documentation site
+  (`https://kogeler.github.io/remote-ssh-mcp/`), and the docs point to the new
+  name. The MCP Registry name `io.github.kogeler/remote-ssh-mcp-server` stays
+  unchanged.
+- Workflow scripts no longer hard-code the repository name. They take it from
+  GitHub's `GITHUB_REPOSITORY` and only check its format, so after the rename
+  every pull request, including Dependabot's, stopped failing
+  `Exact version progression` with `refusing unexpected repository`. Release
+  notes take their changelog link from `[project.urls] Repository` of the same
+  source tree, so the published 1.0.0 release still matches its tag, which
+  carries the old URL. Documentation links to repository files use
+  `repo_url` from `mkdocs.yml`.
+- Maintainers: the PyPI trusted publisher must name repository
+  `remote-ssh-mcp` before the next release publishes.
+
 ## 1.0.0 - 2026-12-12
 
 ### Changed
