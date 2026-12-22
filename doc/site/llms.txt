@@ -1,23 +1,23 @@
 # Remote SSH MCP
 
-Canonical documentation: https://kogeler.github.io/remote-ssh-mcp-server/
-Source: https://github.com/kogeler/remote-ssh-mcp-server
+Canonical documentation: https://kogeler.github.io/remote-ssh-mcp/
+Source: https://github.com/kogeler/remote-ssh-mcp
 
 Remote SSH MCP exposes bounded remote-machine operations to MCP clients over
 explicitly authenticated, independently keyed OpenSSH sessions. It supports
 CPython 3.13 and 3.14.
 
 Documentation routes:
-- /remote-ssh-mcp-server/
-- /remote-ssh-mcp-server/getting-started/
-- /remote-ssh-mcp-server/tools/
-- /remote-ssh-mcp-server/security/
-- /remote-ssh-mcp-server/architecture/
-- /remote-ssh-mcp-server/development/
-- /remote-ssh-mcp-server/contributing/
-- /remote-ssh-mcp-server/maintenance/
-- /remote-ssh-mcp-server/maintenance/development/
-- /remote-ssh-mcp-server/maintenance/dependencies/
-- /remote-ssh-mcp-server/maintenance/ci/
-- /remote-ssh-mcp-server/maintenance/compatibility-security/
-- /remote-ssh-mcp-server/maintenance/releases/
+- /remote-ssh-mcp/
+- /remote-ssh-mcp/getting-started/
+- /remote-ssh-mcp/tools/
+- /remote-ssh-mcp/security/
+- /remote-ssh-mcp/architecture/
+- /remote-ssh-mcp/development/
+- /remote-ssh-mcp/contributing/
+- /remote-ssh-mcp/maintenance/
+- /remote-ssh-mcp/maintenance/development/
+- /remote-ssh-mcp/maintenance/dependencies/
+- /remote-ssh-mcp/maintenance/ci/
+- /remote-ssh-mcp/maintenance/compatibility-security/
+- /remote-ssh-mcp/maintenance/releases/

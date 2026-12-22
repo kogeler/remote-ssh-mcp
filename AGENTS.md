@@ -117,8 +117,10 @@ tree. The SSH runtime library is the exact published
   commit SHA or one `make` target, and every decision is tested,
   standard-library-only Python under `.github/scripts/` behind a
   `make github-*` target. Only a step that calls the GitHub API receives the
-  job token, as `GITHUB_TOKEN`, and the scripts refuse every repository except
-  `kogeler/remote-ssh-mcp-server`. Default workflow permission is read-only;
+  job token, as `GITHUB_TOKEN`. The scripts take the repository only from
+  GitHub's `GITHUB_REPOSITORY` and never hard-code its name; public URLs come
+  from `pyproject.toml` and `mkdocs.yml`, and release notes read them from the
+  release's own tagged source. Default workflow permission is read-only;
   write permission and `id-token: write` belong only to the smallest trusted
   job that requires them.
 - No workflow uses `pull_request_target`. The PR metadata workflow runs on

@@ -275,7 +275,7 @@ def main() -> None:
     parser.add_argument("--site-dir", type=Path, default=Path("site"))
     parser.add_argument(
         "--site-url",
-        default="https://kogeler.github.io/remote-ssh-mcp-server/",
+        default="https://kogeler.github.io/remote-ssh-mcp/",
     )
     arguments = parser.parse_args()
     try:

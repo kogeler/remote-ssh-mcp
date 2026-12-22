@@ -18,7 +18,7 @@ from tests.workflow_scripts import load_script
 workflows = load_script("github_workflows")
 github_api = load_script("github_api")
 WorkflowError = github_api.WorkflowError
-REPOSITORY = "kogeler/remote-ssh-mcp-server"
+REPOSITORY = "kogeler/remote-ssh-mcp"
 PREFIX = f"/repos/{REPOSITORY}"
 SHA = "a" * 40
 OLD_SHA = "b" * 40
@@ -27,6 +27,10 @@ CHANGELOG = f"# Changelog\n\n## Unreleased\n\n## {VERSION} - 2026-12-12\n\n- Ent
 NOTES = (
     "- Entry.\n\nFull changelog: "
     f"https://github.com/{REPOSITORY}/blob/{VERSION}/CHANGELOG.md\n"
+)
+PYPROJECT = (
+    '[project]\nname = "remote-ssh-mcp"\n'
+    f'[project.urls]\nRepository = "https://github.com/{REPOSITORY}"\n'
 )
 WHEEL = f"remote_ssh_mcp-{VERSION}-py3-none-any.whl"
 SDIST = f"remote_ssh_mcp-{VERSION}.tar.gz"
@@ -75,6 +79,7 @@ class FakeGitHub:
     ) -> None:
         self.files[(ref, ".version")] = f"{version}\n"
         self.files[(ref, "CHANGELOG.md")] = changelog
+        self.files[(ref, "pyproject.toml")] = PYPROJECT
 
     def release(
         self,
@@ -273,6 +278,33 @@ def test_complete_release_is_verified_against_its_tagged_source() -> None:
         False,
         False,
     )
+
+
+def test_release_from_before_a_rename_matches_its_own_tagged_links() -> None:
+    """A rename changes later notes, never what a published release must match."""
+    old_url = "https://github.com/kogeler/old-name"
+    github = FakeGitHub()
+    github.source(SHA)
+    github.source(OLD_SHA)
+    github.files[(OLD_SHA, "pyproject.toml")] = (
+        f'[project]\n[project.urls]\nRepository = "{old_url}"\n'
+    )
+    files = assets_for()
+    github.release(
+        target=OLD_SHA,
+        files=files,
+        body=NOTES.replace(f"https://github.com/{REPOSITORY}", old_url),
+    )
+    endpoints = Endpoints(
+        pypi=pypi_document({WHEEL: files[WHEEL], SDIST: files[SDIST]}),
+        registry=registry_document(),
+    )
+
+    state = workflows.release_state(
+        github, SHA, transport=endpoints, notice=notices()[1]
+    )
+
+    assert state.release_required is False
 
 
 @pytest.mark.parametrize(

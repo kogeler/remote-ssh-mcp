@@ -171,7 +171,7 @@ docs-build: docs-venv
 docs-audit: docs-build
 	@$(SYSTEM_PYTHON) tools/audit_docs_site.py \
 		--site-dir site \
-		--site-url 'https://kogeler.github.io/remote-ssh-mcp-server/'
+		--site-url 'https://kogeler.github.io/remote-ssh-mcp/'
 
 docs-serve: docs-venv
 	@$(MKDOCS) serve --strict

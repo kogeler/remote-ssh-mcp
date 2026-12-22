@@ -31,11 +31,11 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/kogeler/remote-ssh-mcp-server"
-Documentation = "https://kogeler.github.io/remote-ssh-mcp-server/"
-Repository = "https://github.com/kogeler/remote-ssh-mcp-server"
-Changelog = "https://github.com/kogeler/remote-ssh-mcp-server/blob/main/CHANGELOG.md"
-Issues = "https://github.com/kogeler/remote-ssh-mcp-server/issues"
+Homepage = "https://github.com/kogeler/remote-ssh-mcp"
+Documentation = "https://kogeler.github.io/remote-ssh-mcp/"
+Repository = "https://github.com/kogeler/remote-ssh-mcp"
+Changelog = "https://github.com/kogeler/remote-ssh-mcp/blob/main/CHANGELOG.md"
+Issues = "https://github.com/kogeler/remote-ssh-mcp/issues"
 
 # The console script is the installed (pip, pipx, uvx) mode; the checkout
 # launcher runs `python -I -m remote_ssh_mcp` instead.
