@@ -94,7 +94,7 @@ that directory holds the executable's private runtime state.
 To run from a source checkout instead:
 
 ```bash
-cd /path/to/remote-ssh-mcp-server
+cd /path/to/remote-ssh-mcp
 make runtime-venv
 export PATH="$PWD:$PATH"
 remote-ssh-mcp --help
@@ -130,7 +130,7 @@ one-time key.
 - [Complete documentation index](doc/README.md)
 
 The same documentation is published as a browsable
-[GitHub Pages site](https://kogeler.github.io/remote-ssh-mcp-server/).
+[GitHub Pages site](https://kogeler.github.io/remote-ssh-mcp/).
 
 Ready-to-adapt client configurations are in [`doc/examples/`](doc/examples/).
 

@@ -12,7 +12,6 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-REPOSITORY_BLOB = "https://github.com/kogeler/remote-ssh-mcp-server/blob/main"
 NORMALIZATION_EPOCH = 315_532_800
 NORMALIZATION_DATE = "1980-01-01"
 _LINK_PATTERN = re.compile(r"\]\((?P<target>(?:\.\./)+[^)#]+)(?P<fragment>#[^)]*)?\)")
@@ -26,6 +25,7 @@ def on_page_markdown(
     source_dir = Path(page.file.abs_src_path).parent
     docs_dir = Path(config["docs_dir"]).resolve()
     repository = docs_dir.parent
+    repository_blob = f"{str(config['repo_url']).rstrip('/')}/blob/main"
 
     def replace(match: re.Match[str]) -> str:
         target = match.group("target")
@@ -38,7 +38,7 @@ def on_page_markdown(
             except ValueError:
                 return match.group(0)
             fragment = match.group("fragment") or ""
-            return f"]({REPOSITORY_BLOB}/{repository_path}{fragment})"
+            return f"]({repository_blob}/{repository_path}{fragment})"
         return match.group(0)
 
     return _LINK_PATTERN.sub(replace, markdown)

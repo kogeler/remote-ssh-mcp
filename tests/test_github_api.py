@@ -18,7 +18,7 @@ import pytest
 from tests.workflow_scripts import load_script
 
 github_api = load_script("github_api")
-REPOSITORY = "kogeler/remote-ssh-mcp-server"
+REPOSITORY = "kogeler/remote-ssh-mcp"
 
 
 class Transport:
@@ -48,19 +48,27 @@ def client(transport: Transport, sleeps: list[float] | None = None) -> Any:
     )
 
 
-def test_client_refuses_other_repositories_and_missing_tokens() -> None:
-    with pytest.raises(github_api.WorkflowError, match="unexpected repository"):
-        github_api.GitHub("someone/fork", "token")
+@pytest.mark.parametrize(
+    "repository",
+    ["", "owner", "owner/", "/name", "owner/name/x", "owner/..", "-owner/name", "o?/n"],
+)
+def test_client_refuses_malformed_repositories(repository: str) -> None:
+    with pytest.raises(github_api.WorkflowError, match="invalid GITHUB_REPOSITORY"):
+        github_api.GitHub(repository, "token")
+    with pytest.raises(github_api.WorkflowError, match="invalid GITHUB_REPOSITORY"):
+        github_api.GitHub.from_environment(
+            {"GITHUB_REPOSITORY": repository, "GITHUB_TOKEN": "token"}
+        )
+
+
+def test_client_uses_the_repository_github_reports() -> None:
     with pytest.raises(github_api.WorkflowError, match="GITHUB_TOKEN"):
         github_api.GitHub(REPOSITORY, "")
-    with pytest.raises(github_api.WorkflowError, match="unexpected repository"):
-        github_api.GitHub.from_environment(
-            {"GITHUB_REPOSITORY": "someone/fork", "GITHUB_TOKEN": "token"}
+    for repository in (REPOSITORY, "someone/renamed.repo_1"):
+        built = github_api.GitHub.from_environment(
+            {"GITHUB_REPOSITORY": repository, "GITHUB_TOKEN": "token"}
         )
-    built = github_api.GitHub.from_environment(
-        {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_TOKEN": "token"}
-    )
-    assert built.path("/releases") == f"/repos/{REPOSITORY}/releases"
+        assert built.path("/releases") == f"/repos/{repository}/releases"
 
 
 def test_requests_carry_the_token_only_to_github_api_hosts() -> None:

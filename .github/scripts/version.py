@@ -12,8 +12,9 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-REPOSITORY = "kogeler/remote-ssh-mcp-server"
-REPOSITORY_URL = f"https://github.com/{REPOSITORY}"
+REPOSITORY_URL_PATTERN = re.compile(
+    r"https://github\.com/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/[A-Za-z0-9._-]+"
+)
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 VERSION_PATTERN = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 MODULE_VERSION_PATTERN = re.compile(
@@ -218,18 +219,38 @@ def _sync_mirrors(root: Path, *, check: bool) -> Version:
 
 def _release_notes(root: Path, version: Version) -> str:
     """Build a release body from the matching changelog section."""
-    path = root / "CHANGELOG.md"
+    texts: dict[str, str] = {}
+    for name in ("CHANGELOG.md", "pyproject.toml"):
+        try:
+            texts[name] = (root / name).read_text(encoding="utf-8")
+        except OSError as err:
+            raise VersionError(f"cannot read {name}: {err}") from err
+    return release_notes(texts["CHANGELOG.md"], version, texts["pyproject.toml"])
+
+
+def repository_url(pyproject: str) -> str:
+    """Return the public repository URL that the same source tree declares."""
     try:
-        changelog = path.read_text(encoding="utf-8")
-    except OSError as err:
-        raise VersionError(f"cannot read CHANGELOG.md: {err}") from err
-    return release_notes(changelog, version)
+        urls = tomllib.loads(pyproject).get("project", {}).get("urls", {})
+    except tomllib.TOMLDecodeError as err:
+        raise VersionError(f"cannot parse pyproject.toml: {err}") from err
+    url = urls.get("Repository") if isinstance(urls, dict) else None
+    if not isinstance(url, str) or REPOSITORY_URL_PATTERN.fullmatch(url) is None:
+        raise VersionError(
+            "pyproject.toml must declare [project.urls] Repository as "
+            "https://github.com/OWNER/NAME"
+        )
+    return url
 
 
-def release_notes(changelog: str, version: Version) -> str:
-    """Build the exact release body from changelog text."""
+def release_notes(changelog: str, version: Version, pyproject: str) -> str:
+    """Build the exact release body from one source tree's changelog and metadata.
+
+    The changelog link comes from that tree's own ``pyproject.toml``, so a
+    published release keeps matching its tagged source after a repository rename.
+    """
     body = changelog_body(changelog, version)
-    changelog_url = f"{REPOSITORY_URL}/blob/{version}/CHANGELOG.md"
+    changelog_url = f"{repository_url(pyproject)}/blob/{version}/CHANGELOG.md"
     return f"{body}\n\nFull changelog: {changelog_url}\n"
 
 

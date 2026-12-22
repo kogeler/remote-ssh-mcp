@@ -31,7 +31,9 @@ def _write_repository(
     if include_version:
         (root / ".version").write_text(f"{version}\n", encoding="utf-8")
     (root / "pyproject.toml").write_text(
-        f'[project]\nname = "remote-ssh-mcp"\nversion = "{pyproject_version}"\n',
+        f'[project]\nname = "remote-ssh-mcp"\nversion = "{pyproject_version}"\n'
+        "[project.urls]\n"
+        'Repository = "https://github.com/kogeler/remote-ssh-mcp"\n',
         encoding="utf-8",
     )
     (package / "__init__.py").write_text(
@@ -205,8 +207,45 @@ def test_release_notes_use_only_matching_section(tmp_path: Path) -> None:
         "### Added\n\n"
         "- Current entry.\n\n"
         "Full changelog: "
-        "https://github.com/kogeler/remote-ssh-mcp-server/blob/1.0.0/CHANGELOG.md\n"
+        "https://github.com/kogeler/remote-ssh-mcp/blob/1.0.0/CHANGELOG.md\n"
     )
+
+
+def test_release_notes_link_follows_the_tree_repository_url(tmp_path: Path) -> None:
+    """The changelog link comes from the same tree's pyproject, not from code."""
+    _write_repository(tmp_path)
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace(
+            "kogeler/remote-ssh-mcp", "someone/renamed"
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "notes.md"
+
+    assert _run(tmp_path, "notes", "--output", str(output)).returncode == 0
+    assert output.read_text(encoding="utf-8").endswith(
+        "https://github.com/someone/renamed/blob/1.0.0/CHANGELOG.md\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "urls",
+    ["", '[project.urls]\nRepository = "https://example.com/a/b"\n'],
+)
+def test_release_notes_require_a_github_repository_url(
+    tmp_path: Path, urls: str
+) -> None:
+    _write_repository(tmp_path)
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nname = "remote-ssh-mcp"\nversion = "1.0.0"\n{urls}',
+        encoding="utf-8",
+    )
+
+    result = _run(tmp_path, "notes", "--output", str(tmp_path / "notes.md"))
+
+    assert result.returncode == 1
+    assert "[project.urls] Repository" in result.stderr
 
 
 def test_repository_metadata_is_release_ready() -> None:

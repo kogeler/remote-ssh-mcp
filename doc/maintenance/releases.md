@@ -93,7 +93,7 @@ it.
 ## One-Time Publication Setup
 
 PyPI trusted publishing requires a publisher for project `remote-ssh-mcp`
-with owner `kogeler`, repository `remote-ssh-mcp-server`, workflow
+with owner `kogeler`, repository `remote-ssh-mcp`, workflow
 `release.yml`, and environment `pypi`, and a GitHub environment named `pypi`
 in this repository. The MCP Registry needs no stored credential: the GitHub
 OIDC login proves the `io.github.kogeler` namespace.
