@@ -5,7 +5,7 @@
 # standard-library-only Python under .github/scripts/. Each adapter reads
 # GitHub's own values (repository, commit, event, job token in GITHUB_TOKEN,
 # step-output file) from the Actions environment, never from make variables,
-# and refuses any repository other than kogeler/remote-ssh-mcp-server.
+# and never hard-codes the repository name.
 # Provider-neutral steps (check, package, standalone, audit, docs) stay
 # ordinary targets so they run the same way locally.
 
