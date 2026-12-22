@@ -5,6 +5,8 @@ SSH transport library have their own changelog.
 
 ## Unreleased
 
+## 1.0.1 - 2026-12-22
+
 ### Changed
 
 - The GitHub repository is now `kogeler/remote-ssh-mcp`. The package's
@@ -22,6 +24,10 @@ SSH transport library have their own changelog.
   `repo_url` from `mkdocs.yml`.
 - Maintainers: the PyPI trusted publisher must name repository
   `remote-ssh-mcp` before the next release publishes.
+- Updated the locked dependencies: `sse-starlette` 3.8.0, which the
+  standalone executables bundle, and the development and documentation tools
+  `backrefs` 8.3.2, `filelock` 4.5.3, `pymdown-extensions` 14.0, and `uv`
+  0.13.15.
 
 ## 1.0.0 - 2026-12-12
 
